@@ -48,9 +48,10 @@ Uninstall with `rm $(command -v sapphire)`.
 Download the binary for your platform from the [releases page](../../releases):
 
 ```sh
-chmod +x sapphire-linux-x64                            # or your platform's file
-xattr -dr com.apple.quarantine sapphire-macos-arm64    # macOS only, it's unsigned
-sudo mv sapphire-* /usr/local/bin/sapphire
+BIN=sapphire-linux-x64                   # pick your platform's file from the table
+chmod +x "$BIN"
+xattr -dr com.apple.quarantine "$BIN"    # macOS only, the binary is unsigned
+sudo mv "$BIN" /usr/local/bin/sapphire
 sapphire
 ```
 
