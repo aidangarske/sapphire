@@ -1,6 +1,6 @@
 {
   "name": "sapphire",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "A fast, lightweight terminal workspace: Markdown notes, a task board, and GitHub PRs. Runs anywhere.",
   "author": "Aidan Garske",

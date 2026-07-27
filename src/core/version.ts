@@ -1,7 +1,7 @@
 declare const SAPPHIRE_COMMIT: string | undefined;
 declare const SAPPHIRE_CHANNEL: string | undefined;
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 /* Baked in by `bun build --define` at compile time; absent when run from source. */
 export const COMMIT = typeof SAPPHIRE_COMMIT === "string" ? SAPPHIRE_COMMIT : "";
