@@ -1,6 +1,8 @@
 import { describe, it, expect, afterEach } from "bun:test";
 import { render } from "ink-testing-library";
-import { resolve } from "node:path";
+import { resolve, join } from "node:path";
+import { tmpdir } from "node:os";
+import fs from "node:fs";
 import { setWorkspaceRoot } from "../platform/fs.ts";
 import { App } from "./App.tsx";
 
@@ -10,9 +12,18 @@ const WS = resolve("fixtures/demo");
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   while (cleanups.length) cleanups.pop()!();
+  setWorkspaceRoot(WS);
 });
 
 const tick = () => new Promise((r) => setTimeout(r, 30));
+
+/* work on a throwaway copy so the fixture stays clean */
+function tmpWorkspace(): string {
+  const dir = fs.mkdtempSync(join(tmpdir(), "sapphire-test-"));
+  fs.cpSync(WS, dir, { recursive: true });
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
 
 describe("TUI input routing", () => {
   it("switches views with 1/2/3 and opens help with ?", async () => {
@@ -55,13 +66,7 @@ describe("TUI input routing", () => {
   });
 
   it("navigates the board and moves a card between columns", async () => {
-    // work on a throwaway copy so the fixture stays clean
-    const tmp = resolve(
-      "/private/tmp/claude-502/-Users-aidangarske-sapphire/9191eb87-e038-4d40-bcbe-ae3898b6ef12/scratchpad/input-ws",
-    );
-    const fs = await import("node:fs");
-    fs.rmSync(tmp, { recursive: true, force: true });
-    fs.cpSync(resolve("fixtures/demo"), tmp, { recursive: true });
+    const tmp = tmpWorkspace();
     setWorkspaceRoot(tmp);
 
     const r = render(<App ws={tmp} suspendAndEdit={async () => {}} />);
@@ -114,12 +119,7 @@ describe("TUI input routing", () => {
   });
 
   it("d marks a card done, dd (d twice) deletes it", async () => {
-    const tmp = resolve(
-      "/private/tmp/claude-502/-Users-aidangarske-sapphire/9191eb87-e038-4d40-bcbe-ae3898b6ef12/scratchpad/dd-ws",
-    );
-    const fs = await import("node:fs");
-    fs.rmSync(tmp, { recursive: true, force: true });
-    fs.cpSync(resolve("fixtures/demo"), tmp, { recursive: true });
+    const tmp = tmpWorkspace();
     setWorkspaceRoot(tmp);
     const board = () => fs.readFileSync(`${tmp}/tasks/board.md`, "utf8");
 

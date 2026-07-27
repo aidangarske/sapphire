@@ -23,6 +23,12 @@ jobs:
         run: bun test src/core src/tui
       - name: Compile smoke test
         run: |
-          bun build src/index.ts --compile --outfile dist/sapphire
+          bun run build
           ./dist/sapphire --version
           ./dist/sapphire -w fixtures/demo board show | head -3
+          ./dist/sapphire update --check --json
+
+      - name: Installer shellcheck
+        run: |
+          shellcheck install.sh scripts/build.sh scripts/build-binaries.sh
+          bash -n install.sh

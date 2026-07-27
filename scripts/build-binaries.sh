@@ -12,11 +12,13 @@ targets=(
   "bun-windows-x64:sapphire-windows-x64.exe"
 )
 
+export SAPPHIRE_CHANNEL="${SAPPHIRE_CHANNEL:-release}"
+
 for entry in "${targets[@]}"; do
   target="${entry%%:*}"
   out="dist/${entry##*:}"
   echo "building $out ($target)"
-  bun build src/index.ts --compile --target="$target" --outfile "$out"
+  bash scripts/build.sh "$out" "$target"
 done
 
 echo "done:"

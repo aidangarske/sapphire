@@ -27,7 +27,8 @@ usage:
 options:
   --dir <path>       install here instead of /usr/local/bin (or ~/.local/bin)
   --version <tag>    install a specific release tag (default: latest)
-  --from-source      skip the release download and build locally with Bun
+  --main             build the latest main branch instead of the last release
+  --from-source      same as --main
   -h, --help         show this help
 
 env: SAPPHIRE_INSTALL_DIR, SAPPHIRE_VERSION, SAPPHIRE_FROM_SOURCE, SAPPHIRE_REPO
@@ -40,7 +41,7 @@ while [ $# -gt 0 ]; do
     --dir=*) INSTALL_DIR="${1#*=}"; shift ;;
     --version) VERSION="${2:-}"; [ -n "$VERSION" ] || die "--version needs a tag"; shift 2 ;;
     --version=*) VERSION="${1#*=}"; shift ;;
-    --from-source) FROM_SOURCE=1; shift ;;
+    --from-source|--main|--edge) FROM_SOURCE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1 (try --help)" ;;
   esac
@@ -112,9 +113,12 @@ build_from_source() {
     say "cloning $REPO"
     git clone --depth 1 "https://github.com/$REPO.git" "$srcdir" >/dev/null 2>&1 || die "clone failed"
   fi
-  say "building from source ($srcdir)"
+  local commit
+  commit="$(cd "$srcdir" && git rev-parse --short=7 HEAD 2>/dev/null || true)"
+  say "building from source ($srcdir${commit:+ @ $commit})"
   ( cd "$srcdir" && "$BUN" install --silent >/dev/null && \
-    "$BUN" build src/index.ts --compile --outfile "$STAGED" >/dev/null ) || die "build failed"
+    SAPPHIRE_CHANNEL=main SAPPHIRE_COMMIT="$commit" PATH="$(dirname "$BUN"):$PATH" \
+      bash scripts/build.sh "$STAGED" >/dev/null ) || die "build failed"
 }
 
 if [ "$FROM_SOURCE" = 1 ]; then
@@ -150,5 +154,6 @@ printf '%s✓%s installed %s -> %s\n' "$C_OK" "$C_OFF" "$VER" "$DEST"
 case ":$PATH:" in
   *":$DEST_DIR:"*) say "run: sapphire" ;;
   *) warn "$DEST_DIR is not on your PATH — add this to your shell rc:"
+     # shellcheck disable=SC2016  # $PATH stays literal: this is rc text to paste
      printf '    export PATH="%s:$PATH"\n' "$DEST_DIR" ;;
 esac

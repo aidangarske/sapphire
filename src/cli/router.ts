@@ -8,6 +8,8 @@ import { watchCommand } from "./commands/watch.ts";
 import { workspaceCommand } from "./commands/workspace.ts";
 import { configCommand } from "./commands/config.ts";
 import { themeCommand } from "./commands/theme.ts";
+import { updateCommand } from "./commands/update.ts";
+import { versionLine } from "../core/version.ts";
 
 export const HELP = `sapphire — a fast terminal notes + tasks + PR workspace
 
@@ -24,12 +26,18 @@ usage:
   sapphire watch [--interval 60] [--once]
   sapphire workspace [which|init <path>|use <path>|list]
   sapphire config [list|get <k>|set <k> <v>] | theme [name]
+  sapphire update [--main] [--check]   upgrade this binary in place
 
 global flags:
   -w, --workspace <path>   use this workspace
   --json                   machine-readable output (for CI)
   -h, --help               show this help
-  -V, --version            show version`;
+  -V, --version            show version
+
+update flags:
+  --main                   track the latest main commit instead of the last release
+  --check                  report whether an update is available, change nothing
+  --force                  reinstall even when already up to date`;
 
 export async function dispatch(argv: string[]): Promise<void> {
   const args = parseArgs(argv);
@@ -39,7 +47,11 @@ export async function dispatch(argv: string[]): Promise<void> {
     return;
   }
   if (args.flags.version === true || args.flags.V === true) {
-    process.stdout.write("sapphire 0.2.0\n");
+    process.stdout.write(versionLine() + "\n");
+    return;
+  }
+  if (args.flags.update === true) {
+    await updateCommand({ positionals: [], flags: args.flags });
     return;
   }
 
@@ -75,6 +87,10 @@ export async function dispatch(argv: string[]): Promise<void> {
       return;
     case "theme":
       themeCommand(subArgs);
+      return;
+    case "update":
+    case "upgrade":
+      await updateCommand(subArgs);
       return;
     case "help":
       process.stdout.write(HELP + "\n");

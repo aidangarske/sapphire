@@ -17,7 +17,7 @@
     "start": "bun run src/index.ts",
     "test": "bun test src/core src/tui",
     "typecheck": "tsc --noEmit",
-    "build": "bun build src/index.ts --compile --outfile dist/sapphire",
+    "build": "bash scripts/build.sh",
     "build:all": "bash scripts/build-binaries.sh"
   },
   "dependencies": {

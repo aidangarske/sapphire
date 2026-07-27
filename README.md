@@ -40,6 +40,23 @@ curl -fsSL .../install.sh | bash -s -- --from-source      # always build locally
 curl -fsSL .../install.sh | bash -s -- --version v0.2.0   # pin a release
 ```
 
+### Updating
+
+Sapphire updates itself in place — it replaces whichever binary you're running,
+wherever you installed it:
+
+```sh
+sapphire update            # upgrade to the newest release
+sapphire update --main     # track the latest main commit (builds from source)
+sapphire update --check    # just say whether an update is available
+sapphire update --force    # reinstall even if already current
+```
+
+`--main` is the "live on master" path: it fetches the newest commit and rebuilds,
+so you can run ahead of the release cadence. `sapphire --version` reports which
+channel and commit you're on, and `sapphire update --check --json` is scriptable
+for cron. Building from source needs Bun; the installer sets it up if missing.
+
 Uninstall with `rm $(command -v sapphire)`.
 
 <details>
@@ -99,6 +116,7 @@ sapphire pr --json                      # your PRs as JSON
 sapphire pr sync                        # file authored/review PRs into Todo
 sapphire log today                      # append today's activity to the daily note
 sapphire watch                          # resident: PR->Todo sync + nightly clear
+sapphire update --check --json          # is a newer build available?
 ```
 
 `sapphire watch` (or `sapphire watch --once` from cron/launchd/systemd) keeps the
