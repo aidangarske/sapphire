@@ -12,49 +12,59 @@ disk — no account, no database, no lock-in.
 
 ## Install
 
-Sapphire ships as a single self-contained binary — no runtime to install.
-Download the one for your platform from the [releases page](../../releases):
+One command on macOS or Linux (including Raspberry Pi), then run `sapphire`:
 
-| Platform | File |
+```sh
+curl -fsSL https://raw.githubusercontent.com/aidangarske/sapphire/main/install.sh | bash
+```
+
+The installer detects your platform, grabs the matching self-contained binary
+from the [releases page](../../releases), and installs it to `/usr/local/bin`
+(falling back to `~/.local/bin` when that isn't writable). If no release binary
+exists for your platform it builds one from source instead, installing
+[Bun](https://bun.sh) first if you don't have it.
+
+| Platform | Binary |
 | --- | --- |
 | macOS (Apple Silicon) | `sapphire-macos-arm64` |
 | macOS (Intel) | `sapphire-macos-x64` |
 | Linux (x86_64) | `sapphire-linux-x64` |
 | Linux / Raspberry Pi (64-bit ARM) | `sapphire-linux-arm64` |
-| Windows (x86_64) | `sapphire-windows-x64.exe` |
+| Windows (x86_64) | `sapphire-windows-x64.exe` (manual, see below) |
 
-**macOS**
+Options — pass them after `bash -s --`, or run `./install.sh` from a clone:
 
 ```sh
-chmod +x sapphire-macos-arm64
-xattr -dr com.apple.quarantine sapphire-macos-arm64   # it's unsigned
-sudo mv sapphire-macos-arm64 /usr/local/bin/sapphire
+curl -fsSL .../install.sh | bash -s -- --dir ~/bin        # install elsewhere
+curl -fsSL .../install.sh | bash -s -- --from-source      # always build locally
+curl -fsSL .../install.sh | bash -s -- --version v0.2.0   # pin a release
+```
+
+Uninstall with `rm $(command -v sapphire)`.
+
+<details>
+<summary>Manual install</summary>
+
+Download the binary for your platform from the [releases page](../../releases):
+
+```sh
+chmod +x sapphire-linux-x64                            # or your platform's file
+xattr -dr com.apple.quarantine sapphire-macos-arm64    # macOS only, it's unsigned
+sudo mv sapphire-* /usr/local/bin/sapphire
 sapphire
 ```
 
-**Linux**
+On Windows, put `sapphire-windows-x64.exe` somewhere on your `PATH`.
 
-```sh
-chmod +x sapphire-linux-x64
-sudo mv sapphire-linux-x64 /usr/local/bin/sapphire
-sapphire
-```
-
-**Raspberry Pi** (64-bit Raspberry Pi OS — `uname -m` shows `aarch64`)
-
-```sh
-chmod +x sapphire-linux-arm64
-sudo mv sapphire-linux-arm64 /usr/local/bin/sapphire
-sapphire
-```
-
-**Or with [Bun](https://bun.sh)** (any platform):
+Or build it yourself with [Bun](https://bun.sh) on any platform:
 
 ```sh
 git clone https://github.com/aidangarske/sapphire.git && cd sapphire
 bun install
 bun run build        # -> dist/sapphire (or: bun run src/index.ts)
 ```
+
+</details>
 
 Optional: install the [GitHub CLI](https://cli.github.com) and run `gh auth login`
 for the PR features. Notes open in your `$EDITOR` (defaults to `vim`).
