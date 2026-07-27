@@ -29,6 +29,10 @@ jobs:
           ./dist/sapphire update --check --json
 
       - name: Installer shellcheck
+        env:
+          SC_VERSION: v0.10.0
         run: |
-          shellcheck install.sh scripts/build.sh scripts/build-binaries.sh
-          bash -n install.sh
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/$SC_VERSION/shellcheck-$SC_VERSION.linux.x86_64.tar.xz" | tar -xJ
+          "shellcheck-$SC_VERSION/shellcheck" --version
+          "shellcheck-$SC_VERSION/shellcheck" install.sh scripts/build.sh scripts/build-binaries.sh
+          bash -n install.sh scripts/build.sh scripts/build-binaries.sh

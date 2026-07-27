@@ -114,7 +114,7 @@ build_from_source() {
     git clone --depth 1 "https://github.com/$REPO.git" "$srcdir" >/dev/null 2>&1 || die "clone failed"
   fi
   local commit
-  commit="$(cd "$srcdir" && git rev-parse --short=7 HEAD 2>/dev/null || true)"
+  commit="$( (cd "$srcdir" && git rev-parse --short=7 HEAD) 2>/dev/null || echo "")"
   say "building from source ($srcdir${commit:+ @ $commit})"
   ( cd "$srcdir" && "$BUN" install --silent >/dev/null && \
     SAPPHIRE_CHANNEL=main SAPPHIRE_COMMIT="$commit" PATH="$(dirname "$BUN"):$PATH" \
@@ -131,7 +131,9 @@ fi
 [ -s "$STAGED" ] || die "nothing to install"
 chmod +x "$STAGED"
 # curl-fetched files aren't quarantined, but a browser download reused here would be.
-[ "$OS" = macos ] && xattr -dr com.apple.quarantine "$STAGED" 2>/dev/null || true
+if [ "$OS" = macos ]; then
+  xattr -dr com.apple.quarantine "$STAGED" 2>/dev/null || true
+fi
 
 DEST_DIR="$(pick_install_dir)"
 DEST="$DEST_DIR/sapphire"
