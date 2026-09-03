@@ -65,6 +65,35 @@ describe("TUI input routing", () => {
     expect(r.lastFrame()).toContain("Created");
   });
 
+  it("updates Daily Notes from a staged nightly log with u", async () => {
+    const tmp = tmpWorkspace();
+    const stage = fs.mkdtempSync(join(tmpdir(), "sapphire-stage-test-"));
+    const oldStageDir = process.env.SAPPHIRE_DAILY_LOG_DIR;
+    process.env.SAPPHIRE_DAILY_LOG_DIR = stage;
+    cleanups.push(() => {
+      if (oldStageDir === undefined) delete process.env.SAPPHIRE_DAILY_LOG_DIR;
+      else process.env.SAPPHIRE_DAILY_LOG_DIR = oldStageDir;
+      fs.rmSync(stage, { recursive: true, force: true });
+    });
+    fs.writeFileSync(
+      join(stage, "daily-log-2026-09-02.md"),
+      "Wednesday 9/2/26\n8-430\n- Finished the importer\n",
+    );
+    setWorkspaceRoot(tmp);
+
+    const r = render(<App ws={tmp} suspendAndEdit={async () => {}} />);
+    cleanups.push(r.unmount);
+    r.stdin.write("u");
+    await tick();
+
+    const daily = fs.readFileSync(`${tmp}/notes/Daily Notes.md`, "utf8");
+    expect(daily).toContain("Wednesday 9/2/26");
+    expect(daily).toContain("- Finished the importer");
+    expect(r.lastFrame()).toContain("daily notes updated:");
+    expect(r.lastFrame()).toContain("9/2/26");
+    setWorkspaceRoot(WS);
+  });
+
   it("navigates the board and moves a card between columns", async () => {
     const tmp = tmpWorkspace();
     setWorkspaceRoot(tmp);

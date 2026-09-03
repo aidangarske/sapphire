@@ -102,7 +102,7 @@ export function NotesScreen({
 
   useEffect(() => {
     if (active && mode === "list") {
-      setHints("↑↓ switch note · e/⏎ edit · E $EDITOR · n new · r rename · d delete · / search · ? help");
+      setHints("↑↓ note · e/⏎ edit · E $EDITOR · n new · r rename · d delete · / search · u update log · ? help");
     }
   }, [active, mode]);
 

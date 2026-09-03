@@ -12,7 +12,7 @@ import { PrScreen } from "./screens/PrScreen.tsx";
 import { loadConfig, updateConfig } from "../platform/config.ts";
 import { syncCreatedPrsToTodo } from "../services/prs.ts";
 import { runNightlyClear } from "../services/nightly.ts";
-import { flushDailyToNote } from "../services/daily.ts";
+import { flushDailyToNote, importStagedDailyLogs } from "../services/daily.ts";
 import { inputLocked } from "./inputLock.ts";
 
 export type View = "notes" | "board" | "prs";
@@ -32,6 +32,7 @@ export function App({
   const [palette, setPalette] = useState(false);
   const [hints, setHints] = useState("");
   const [toastMsg, setToastMsg] = useState<string>();
+  const [notesRevision, setNotesRevision] = useState(0);
   const [rows, setRows] = useState(stdout.rows || 30);
   const [cols, setCols] = useState(stdout.columns || 100);
 
@@ -77,12 +78,30 @@ export function App({
     toast(`theme: ${next}`);
   };
 
+  const updateDailyNotes = () => {
+    try {
+      const result = importStagedDailyLogs(ws);
+      if (result.changed) {
+        setView("notes");
+        setNotesRevision((n) => n + 1);
+        toast(`daily notes updated: ${result.dates.join(", ")}`);
+      } else if (result.scanned) {
+        toast("daily notes already up to date");
+      } else {
+        toast("no staged daily log found");
+      }
+    } catch {
+      toast("daily notes update failed");
+    }
+  };
+
   const commands: Command[] = useMemo(
     () => [
       { id: "notes", label: "Go to Notes", run: () => setView("notes") },
       { id: "board", label: "Go to Board", run: () => setView("board") },
       { id: "prs", label: "Go to Pull Requests", run: () => setView("prs") },
       { id: "theme", label: "Cycle theme", run: cycleTheme },
+      { id: "daily-log-import", label: "Update Daily Notes from nightly log", run: updateDailyNotes },
       {
         id: "log",
         label: "Log today → daily note",
@@ -115,6 +134,7 @@ export function App({
     else if (input === "1") setView("notes");
     else if (input === "2") setView("board");
     else if (input === "3") setView("prs");
+    else if (input === "u") updateDailyNotes();
     else if (key.tab) setView((v) => (v === "notes" ? "board" : v === "board" ? "prs" : "notes"));
     else if (input === "t") cycleTheme();
     else if (input === "q" || (key.ctrl && input === "c")) exit();
@@ -133,7 +153,7 @@ export function App({
           ) : help ? (
             <HelpOverlay />
           ) : view === "notes" ? (
-            <NotesScreen ws={ws} active={!overlay} height={contentHeight} width={cols - 2} suspendAndEdit={suspendAndEdit} setHints={setHints} toast={toast} />
+            <NotesScreen key={notesRevision} ws={ws} active={!overlay} height={contentHeight} width={cols - 2} suspendAndEdit={suspendAndEdit} setHints={setHints} toast={toast} />
           ) : view === "board" ? (
             <BoardScreen ws={ws} active={!overlay} height={contentHeight} width={cols - 2} setHints={setHints} toast={toast} />
           ) : (

@@ -22,7 +22,7 @@ usage:
   sapphire board move <task#> <col> | done <task#> | clear-done
   sapphire board ls|new|use
   sapphire pr [ls] | pr attention | pr sync | pr task <url> | pr status
-  sapphire log today | log <YYYY-MM-DD> | log add <done|blocked|inprogress> <text>
+  sapphire log today | log <YYYY-MM-DD> | log import | log add <done|blocked|inprogress> <text>
   sapphire watch [--interval 60] [--once]
   sapphire workspace [which|init <path>|use <path>|list]
   sapphire config [list|get <k>|set <k> <v>] | theme [name]

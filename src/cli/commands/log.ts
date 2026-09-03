@@ -1,6 +1,11 @@
 import { requireWorkspace } from "../context.ts";
 import { ok, fail } from "../output.ts";
-import { logActivity, flushDailyToNote, loggedDates } from "../../services/daily.ts";
+import {
+  logActivity,
+  flushDailyToNote,
+  importStagedDailyLogs,
+  loggedDates,
+} from "../../services/daily.ts";
 import { dateStr } from "../../core/journal.ts";
 import type { ActAction } from "../../core/types.ts";
 import type { ParsedArgs } from "../args.ts";
@@ -21,6 +26,15 @@ export function logCommand(sub: string, args: ParsedArgs): void {
     case "dates": {
       const dates = loggedDates(ws);
       ok(dates, (r) => r.join("\n") || "(no activity)");
+      return;
+    }
+    case "import": {
+      const result = importStagedDailyLogs(ws);
+      ok(result, (r) => {
+        if (r.changed) return `updated Daily Notes for ${r.dates.join(", ")} (${r.added} items)`;
+        if (r.scanned) return "Daily Notes already include all staged logs";
+        return "no staged daily logs found";
+      });
       return;
     }
     case "add": {

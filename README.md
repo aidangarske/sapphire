@@ -100,7 +100,9 @@ Run `sapphire` with no arguments for the interactive UI:
   in the browser, `t` files it as a task. PRs you authored or that request your
   review are auto-added to Todo.
 
-Press `?` for the full keymap, `:` for the command palette, `q` to quit.
+Press `u` to apply a staged nightly log to Daily Notes, `?` for the full keymap,
+`:` for the command palette, or `q` to quit. Applying a log is idempotent: it
+fills an existing day without duplicating its links or replacing manual notes.
 
 ## Scripting
 
@@ -115,6 +117,7 @@ sapphire board done 3                   # complete task #3
 sapphire pr --json                      # your PRs as JSON
 sapphire pr sync                        # file authored/review PRs into Todo
 sapphire log today                      # append today's activity to the daily note
+sapphire log import                     # apply /tmp/daily-log-YYYY-MM-DD.md files
 sapphire watch                          # resident: PR->Todo sync + nightly clear
 sapphire update --check --json          # is a newer build available?
 ```
