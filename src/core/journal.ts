@@ -13,7 +13,9 @@ export function dateStr(ts: number): string {
 
 export const clean = (t: string) =>
   t
-    .replace(/#[\w-]+/g, "")
+    // Board tags start with a letter/underscore. Keep numeric GitHub PR labels
+    // such as "#11042" in the daily log.
+    .replace(/#[A-Za-z_][\w-]*/g, "")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -40,25 +42,85 @@ export function datesWithActivity(all: Activity[]): string[] {
 }
 
 export function buildDaily(all: Activity[], date: string): string {
-  const acts = all.filter((a) => a.date === date);
+  const acts = all.filter((a) => a.date === date).sort((a, b) => a.ts - b.ts);
   if (acts.length === 0) return "";
-  const done = acts.filter((a) => a.action === "done");
-  const inprog = acts.filter((a) => a.action === "inprogress");
-  const blocked = acts.filter((a) => a.action === "blocked");
-
   const d = new Date(`${date}T12:00:00`);
-  const heading = d.toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  const weekday = d.toLocaleDateString("en-US", { weekday: "long" });
+  const heading = `${weekday} ${d.getMonth() + 1}/${d.getDate()}/${String(d.getFullYear()).slice(2)}`;
+  const githubActions = new Set<ActAction>(["opened", "reviewed", "merged", "closed", "reopened"]);
 
-  const link = (a: Activity) => (a.pr && !a.title.includes(a.pr) ? ` ${a.pr}` : "");
-  const entry = (a: Activity) => `- ${a.title}${link(a)}${a.note ? `: ${a.note}` : ""}`;
-  let md = `\n## ${heading}\n`;
-  if (done.length) md += `\n**Done**\n` + done.map(entry).join("\n") + "\n";
-  if (inprog.length) md += `\n**In progress**\n` + inprog.map(entry).join("\n") + "\n";
-  if (blocked.length) md += `\n**Blocked**\n` + blocked.map(entry).join("\n") + "\n";
-  return md;
+  interface Summary {
+    ts: number;
+    title: string;
+    note?: string;
+    pr?: string;
+    actions: ActAction[];
+  }
+
+  const summaries = new Map<string, Summary>();
+  for (const act of acts) {
+    const key = act.pr && githubActions.has(act.action) ? `pr:${act.pr}` : `task:${act.title}`;
+    const item = summaries.get(key);
+    if (!item) {
+      summaries.set(key, { ts: act.ts, title: act.title, note: act.note, pr: act.pr, actions: [act.action] });
+      continue;
+    }
+    item.ts = Math.max(item.ts, act.ts);
+    item.note = act.note ?? item.note;
+    if (!item.actions.includes(act.action)) item.actions.push(act.action);
+  }
+
+  const actionOrder: ActAction[] = ["opened", "reviewed", "reopened", "merged", "closed"];
+  const words = (actions: ActAction[]) => {
+    const ordered = actionOrder.filter((action) => actions.includes(action));
+    if (ordered.length === 1) return ordered[0];
+    if (ordered.length === 2) return `${ordered[0]} and ${ordered[1]}`;
+    return `${ordered.slice(0, -1).join(", ")}, and ${ordered.at(-1)}`;
+  };
+  const sentence = (item: Summary): string => {
+    const github = item.actions.filter((action) => githubActions.has(action));
+    let body: string;
+    if (github.length) {
+      const verb = words(github);
+      body = `${verb[0].toUpperCase()}${verb.slice(1)} ${item.title}`;
+    } else {
+      const action = item.actions.includes("done")
+        ? "done"
+        : item.actions.includes("blocked")
+          ? "blocked"
+          : "inprogress";
+      body = action === "done" ? item.title : `${action === "blocked" ? "Blocked on" : "Worked on"} ${item.title}`;
+    }
+    if (item.pr && !body.includes(item.pr)) body += ` ${item.pr}`;
+    if (item.note) body += `: ${item.note}`;
+    return `- ${body}`;
+  };
+
+  const sections = [
+    { label: "8-10", items: [] as string[] },
+    { label: "10-12", items: [] as string[] },
+    { label: "1230-230", items: [] as string[] },
+    { label: "230-430", items: [] as string[] },
+  ];
+  for (const item of [...summaries.values()].sort((a, b) => a.ts - b.ts)) {
+    const when = new Date(item.ts);
+    const hour = when.getHours() + when.getMinutes() / 60;
+    const index = hour < 10 ? 0 : hour < 12 ? 1 : hour < 14.5 ? 2 : 3;
+    sections[index].items.push(sentence(item));
+  }
+
+  return [
+    heading,
+    sections[0].label,
+    ...sections[0].items,
+    sections[1].label,
+    ...sections[1].items,
+    "12-1230",
+    "- lunch",
+    sections[2].label,
+    ...sections[2].items,
+    sections[3].label,
+    ...sections[3].items,
+    "",
+  ].join("\n");
 }

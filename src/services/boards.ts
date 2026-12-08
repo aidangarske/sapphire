@@ -81,7 +81,8 @@ export function createTaskFromPr(ws: string, pr: Pr): boolean {
   const exists = board.columns.some((c) => tasksIn(c).some((t) => t.pr === pr.url));
   if (exists) return false;
   const title = prTodoTitle(pr);
-  if (!addTask(board, "Todo", title, { pr: pr.url })) throw new Error("Todo column missing");
+  const target = board.columns.some((column) => column.key === "Today") ? "Today" : "Todo";
+  if (!addTask(board, target, title, { pr: pr.url })) throw new Error(`${target} column missing`);
   writeBoard(ws, file, board);
   return true;
 }

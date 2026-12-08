@@ -2,12 +2,14 @@ import { requireWorkspace } from "../context.ts";
 import { ok, fail } from "../output.ts";
 import * as prs from "../../services/prs.ts";
 import * as gh from "../../platform/gh.ts";
+import { runDailyCycle } from "../../services/dailyCycle.ts";
 import { needsAttention } from "../../core/github/types.ts";
 import type { Pr } from "../../core/github/types.ts";
 import type { ParsedArgs } from "../args.ts";
 
 const CI_GLYPH: Record<Pr["ci"], string> = {
   failing: "✗",
+  cancelled: "⊘",
   pending: "●",
   passing: "✓",
   "no-checks": "○",
@@ -77,24 +79,8 @@ export async function prCommand(sub: string, args: ParsedArgs): Promise<void> {
     }
     case "sync": {
       const ws = requireWorkspace(args.flags);
-      const added = await prs.syncCreatedPrsToTodo(ws);
-      ok({ added }, (r) => `synced ${r.added} PR(s) to Todo`);
-      return;
-    }
-    case "task": {
-      const ws = requireWorkspace(args.flags);
-      const url = args.positionals[0];
-      if (!url) fail("bad-args", "usage: sapphire pr task <url>");
-      try {
-        const list = await prs.fetchPrs();
-        const pr = list.find((p) => p.url === url || p.url.endsWith(url));
-        if (!pr) fail("not-found", `no PR matching '${url}'`);
-        prs.createTaskFromPr(ws, pr!);
-        ok({ created: pr!.title }, (r) => `created task: ${r.created}`);
-      } catch (e) {
-        if (e instanceof gh.GhError) fail(e.code, "gh error", 1);
-        throw e;
-      }
+      const result = await runDailyCycle(ws);
+      ok(result, (r) => `synced ${r.added} GitHub action(s) for ${r.date}`);
       return;
     }
     default:

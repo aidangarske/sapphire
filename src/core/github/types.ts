@@ -1,9 +1,11 @@
 export interface Pr {
   repo: string;
   number: number;
+  headRepo?: string;
+  branch?: string;
   title: string;
   url: string;
-  ci: "failing" | "pending" | "passing" | "no-checks" | "unknown";
+  ci: "cancelled" | "failing" | "pending" | "passing" | "no-checks" | "unknown";
   review: "approved" | "changes_requested" | "review_required" | "none";
   draft: boolean;
   conflict: boolean;
@@ -15,6 +17,23 @@ export interface Pr {
   updated_at: string;
 }
 
+export function prKey(pr: Pr): string { return `${pr.repo}#${pr.number}`; }
+
+export type GithubActivityKind = "opened" | "reviewed" | "merged" | "closed" | "reopened";
+
+export interface GithubActivity {
+  kind: GithubActivityKind;
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  occurredAt: string;
+}
+
+export function isWolfsslRepo(repo: string): boolean {
+  return repo.toLowerCase().startsWith("wolfssl/");
+}
+
 export interface Account {
   login: string;
   name: string;
@@ -23,7 +42,7 @@ export interface Account {
 
 export function needsAttention(p: Pr): boolean {
   return (
-    p.review_requested_of_me || p.ci === "failing" || p.conflict || p.review === "changes_requested"
+    p.review_requested_of_me || p.ci === "failing" || p.ci === "cancelled" || p.conflict || p.review === "changes_requested"
   );
 }
 
@@ -34,7 +53,7 @@ export function readyForReview(p: Pr): boolean {
     p.authored &&
     !p.draft &&
     !p.conflict &&
-    p.ci !== "failing" &&
+    p.ci !== "failing" && p.ci !== "cancelled" &&
     p.review !== "approved" &&
     p.review !== "changes_requested"
   );

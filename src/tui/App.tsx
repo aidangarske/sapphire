@@ -1,23 +1,30 @@
-import { useEffect, useMemo, useState } from "react";
-import { Box, Text, useApp, useInput, useStdout } from "ink";
+import { useBindings as useInput, MouseProvider, useMouseNavigation, usePointer } from "./mouse.tsx";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Box, Text, useApp, useStdout } from "ink";
 import { ThemeProvider } from "./useTheme.tsx";
 import { getTheme, THEMES } from "./theme.ts";
-import { TabBar } from "./components/TabBar.tsx";
-import { StatusBar } from "./components/StatusBar.tsx";
+import { TabBar, TABS, type View } from "./components/TabBar.tsx";
+import { StatusBar, toolbarHeight } from "./components/StatusBar.tsx";
 import { HelpOverlay } from "./components/HelpOverlay.tsx";
 import { CommandPalette, type Command } from "./components/CommandPalette.tsx";
 import { NotesScreen } from "./screens/NotesScreen.tsx";
-import { BoardScreen } from "./screens/BoardScreen.tsx";
+import { TopScreen } from "./screens/TopScreen.tsx";
+import { WatcherScreen } from "./screens/WatcherScreen.tsx";
 import { PrScreen } from "./screens/PrScreen.tsx";
 import { loadConfig, updateConfig } from "../platform/config.ts";
-import { syncCreatedPrsToTodo } from "../services/prs.ts";
-import { runNightlyClear } from "../services/nightly.ts";
+import { runDailyCycle } from "../services/dailyCycle.ts";
 import { flushDailyToNote, importStagedDailyLogs } from "../services/daily.ts";
+import { usePrPanel } from "./usePrPanel.ts";
+import { prKey } from "../core/github/types.ts";
+import { usePoll } from "./usePoll.ts";
+import { watcherAvailable, watcherState } from "../services/top.ts";
 import { inputLocked } from "./inputLock.ts";
 
-export type View = "notes" | "board" | "prs";
+export function App(props: { ws: string; suspendAndEdit: (path: string) => Promise<void> }) {
+  return <MouseProvider><Workspace {...props} /></MouseProvider>;
+}
 
-export function App({
+function Workspace({
   ws,
   suspendAndEdit,
 }: {
@@ -26,11 +33,33 @@ export function App({
 }) {
   const { exit } = useApp();
   const { stdout } = useStdout();
-  const [view, setView] = useState<View>("notes");
+  type Route = {view: View; topSession: string; prFocus: string};
+  const initial: Route = {view:TABS[0].id, topSession:"", prFocus:""};
+  const [route, setRoute] = useState<Route>(initial);
+  const {view, topSession, prFocus} = route;
+  const history = useRef({entries:[initial], index:0});
+  const mouse = usePointer();
+  const go = (next: Route) => {
+    const h = history.current, old = h.entries[h.index];
+    if (old.view === next.view && old.topSession === next.topSession && old.prFocus === next.prFocus) return;
+    h.entries.splice(h.index + 1, Infinity, next);
+    h.index++; setRoute(next);
+  };
+  const travel = (delta: number) => {
+    const h = history.current, index = h.index + delta;
+    if (index >= 0 && index < h.entries.length) { h.index = index; setRoute(h.entries[index]); }
+  };
+  const panel = usePrPanel(view === "prs" || view === "top");
+  const watchState = usePoll(watcherState, view === "top" && !!topSession && watcherAvailable(), 10_000, 0);
+  const watched = useMemo(() => new Set(watchState.value?.prs.map((p) => p.pr.toLowerCase())), [watchState.value]);
+  const navigate = (v: View) => {
+    mouse?.navigate("leave");
+    setPalette(false); setHelp(false); go({...initial, view:v});
+  };
   const [themeId, setThemeId] = useState(() => loadConfig().theme);
   const [help, setHelp] = useState(false);
   const [palette, setPalette] = useState(false);
-  const [hints, setHints] = useState("");
+  const [hints, setHints] = useState<string>(initial.view);
   const [toastMsg, setToastMsg] = useState<string>();
   const [notesRevision, setNotesRevision] = useState(0);
   const [rows, setRows] = useState(stdout.rows || 30);
@@ -53,16 +82,18 @@ export function App({
     setTimeout(() => setToastMsg(undefined), 2000);
   };
 
-  // Background poll while the TUI is open: PR->Todo sync + nightly Done clear.
+  // Background poll while the TUI is open: today's wolfSSL GitHub activity and
+  // any pending midnight rollover/Daily Notes update.
   useEffect(() => {
     let stop = false;
-    const tick = () => {
+    const tick = async () => {
       if (stop) return;
-      void syncCreatedPrsToTodo(ws).catch(() => {});
-      runNightlyClear(ws);
+      const result = await runDailyCycle(ws).catch(() => null);
+      if (!result || stop) return;
+      if (result.flushed.length) setNotesRevision((n) => n + 1);
     };
-    const first = setTimeout(tick, 3000);
-    const id = setInterval(tick, 60000);
+    const first = setTimeout(() => void tick(), 3000);
+    const id = setInterval(() => void tick(), 60000);
     return () => {
       stop = true;
       clearTimeout(first);
@@ -82,7 +113,7 @@ export function App({
     try {
       const result = importStagedDailyLogs(ws);
       if (result.changed) {
-        setView("notes");
+        navigate("notes");
         setNotesRevision((n) => n + 1);
         toast(`daily notes updated: ${result.dates.join(", ")}`);
       } else if (result.scanned) {
@@ -97,9 +128,7 @@ export function App({
 
   const commands: Command[] = useMemo(
     () => [
-      { id: "notes", label: "Go to Notes", run: () => setView("notes") },
-      { id: "board", label: "Go to Board", run: () => setView("board") },
-      { id: "prs", label: "Go to Pull Requests", run: () => setView("prs") },
+      ...TABS.map(({id, command}) => ({ id, label: command, run: () => navigate(id) })),
       { id: "theme", label: "Cycle theme", run: cycleTheme },
       { id: "daily-log-import", label: "Update Daily Notes from nightly log", run: updateDailyNotes },
       {
@@ -123,45 +152,58 @@ export function App({
   );
 
   const overlay = help || palette;
+  useMouseNavigation({back: () => travel(-1)}, 0);
+  useMouseNavigation({forward: () => travel(1)}, 3, history.current.index < history.current.entries.length - 1 && !overlay);
+  useMouseNavigation({back: () => { setHelp(false); setPalette(false); }, forward: () => {}}, 8, overlay);
   useInput((input, key) => {
     if (inputLocked()) return; // a text box / confirm / palette owns input
     if (help) {
       if (input === "?" || key.escape) setHelp(false);
       return;
     }
+    const tab = TABS.find((t) => t.key === input);
     if (input === ":") setPalette(true);
     else if (input === "?") setHelp(true);
-    else if (input === "1") setView("notes");
-    else if (input === "2") setView("board");
-    else if (input === "3") setView("prs");
+    else if (tab) navigate(tab.id);
     else if (input === "u") updateDailyNotes();
-    else if (key.tab) setView((v) => (v === "notes" ? "board" : v === "board" ? "prs" : "notes"));
-    else if (input === "t") cycleTheme();
+    else if (key.tab) {
+      const index = TABS.findIndex((t) => t.id === view);
+      navigate(TABS[(index + (key.shift ? -1 : 1) + TABS.length) % TABS.length].id);
+    } else if (input === "t") cycleTheme();
     else if (input === "q" || (key.ctrl && input === "c")) exit();
   });
 
-  const contentHeight = Math.max(6, rows - 3);
+  const toolbar = palette ? "palette" : help ? "help" : hints;
+  const contentHeight = Math.max(4, rows - 2 - toolbarHeight(toolbar, cols));
   const theme = getTheme(themeId);
 
   return (
     <ThemeProvider id={themeId}>
       <Box flexDirection="column" width={cols} height={rows}>
-        <TabBar view={view} workspace={ws} themeName={theme.name} />
+        <TabBar view={view} workspace={ws} themeName={theme.name} width={cols} onView={navigate}
+          onCommands={() => { mouse?.navigate("leave"); setHelp(false); setPalette(!palette); }}
+          onHelp={() => { mouse?.navigate("leave"); setPalette(false); setHelp(!help); }} onTheme={cycleTheme} />
         <Box flexGrow={1} paddingX={1}>
           {palette ? (
-            <CommandPalette commands={commands} onClose={() => setPalette(false)} />
+            <CommandPalette height={contentHeight} commands={commands} onClose={() => setPalette(false)} />
           ) : help ? (
-            <HelpOverlay />
+            <HelpOverlay height={contentHeight} width={cols - 2} onClose={() => setHelp(false)} />
           ) : view === "notes" ? (
             <NotesScreen key={notesRevision} ws={ws} active={!overlay} height={contentHeight} width={cols - 2} suspendAndEdit={suspendAndEdit} setHints={setHints} toast={toast} />
-          ) : view === "board" ? (
-            <BoardScreen ws={ws} active={!overlay} height={contentHeight} width={cols - 2} setHints={setHints} toast={toast} />
+          ) : view === "watcher" ? (
+            <WatcherScreen active={!overlay} width={cols - 2} height={contentHeight} prs={panel.prs} initialKey={prFocus}
+              setHints={setHints} onBack={() => go({...route, view:"prs"})} />
+          ) : view === "top" ? (
+            <TopScreen panel={panel} sessionId={topSession} initialPr={prFocus} watched={watched}
+              onSession={(id) => go({view:"top", prFocus:"", topSession:id})}
+              onPr={(p) => go({...route, prFocus:prKey(p), view:"prs"})} active={!overlay} width={cols - 2} height={contentHeight} setHints={setHints} />
           ) : (
-            <PrScreen ws={ws} active={!overlay} height={contentHeight} setHints={setHints} toast={toast} />
+            <PrScreen panel={panel} onWatcher={(key) => go({...route, view:"watcher", prFocus:key})} width={cols - 2} initialKey={prFocus}
+              onBack={prFocus && topSession ? () => go({...route,view:"top"}) : undefined} active={!overlay} height={contentHeight} setHints={setHints} toast={toast} />
           )}
         </Box>
         <StatusBar
-          hints={palette ? "type to filter · ↑↓ select · ⏎ run · Esc close" : help ? "press ? or Esc to close help" : hints}
+          hints={toolbar}
           toast={toastMsg}
         />
       </Box>

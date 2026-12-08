@@ -1,5 +1,6 @@
+import { useBindings as useInput, Button, useMouseNavigation } from "../mouse.tsx";
 import { useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, usePaste } from "ink";
 import { useTheme } from "../useTheme.tsx";
 import { deletionKind, applyDeletion, isPrintable } from "../textedit.ts";
 import { useInputLock } from "../inputLock.ts";
@@ -18,7 +19,9 @@ export function Prompt({
   const c = useTheme();
   const [value, setValue] = useState(initial);
   useInputLock();
+  useMouseNavigation({back:onCancel, leave:onCancel, forward:() => {}}, 10);
 
+  usePaste((text) => { if (text && !/[\x00-\x1f\x7f]/.test(text)) setValue(v => v + text); });
   useInput((input, key) => {
     if (key.escape) {
       onCancel();
@@ -40,7 +43,8 @@ export function Prompt({
     <Box>
       <Text color={c.accent}>{label} </Text>
       <Text color={c.text}>{value}</Text>
-      <Text color={c.accent}>▏</Text>
+      <Text color={c.accent}>▏ </Text>
+      <Button color={c.accentHi} onClick={() => onSubmit(value)}>[OK] </Button><Button color={c.muted} onClick={onCancel}>[Cancel]</Button>
     </Box>
   );
 }

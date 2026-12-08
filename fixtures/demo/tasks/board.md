@@ -1,4 +1,4 @@
-## Todo
+## Today
 
 - [ ] Write the README #docs
 - [ ] Add a search command #cli
@@ -8,15 +8,14 @@
 
 - [ ] Wire up the PR view #github
 
-## Blocked
-
-- [ ] Ship the release
-  - waiting on CI
+## GitHub Activity
 
 ## Done
 
 - [x] Scaffold the project
 
-## Want To Do
+## Backlog
 
 - [ ] A mouse mode, maybe someday
+- [ ] Ship the release
+  - waiting on CI

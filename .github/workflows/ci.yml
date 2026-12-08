@@ -20,13 +20,16 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
       - name: Unit tests
-        run: bun test src/core src/tui
+        run: |
+          bun test src/core src/tui
+          python3 -m unittest discover -s watcher/tests
       - name: Compile smoke test
         run: |
           bun run build
           ./dist/sapphire --version
-          ./dist/sapphire -w fixtures/demo board show | head -3
-          ./dist/sapphire update --check --json
+          ./dist/sapphire -w fixtures/demo log dates
+          ./dist/sapphire watcher backend claude
+          ./dist/sapphire watcher status --json | jq -e '.backend == "claude" and (.prs | length == 0)'
 
       - name: Installer shellcheck
         env:

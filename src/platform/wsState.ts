@@ -7,27 +7,35 @@ export interface WsState {
   activeBoard: string;
   dailyNoteName: string;
   lastDoneClear?: string;
-  autoTodoSeen: string[];
+  dailyActivityDate?: string;
+  dailyGithubSeen: string[];
+  pendingDailyDates: string[];
 }
 
 const DEFAULTS: WsState = {
   activeBoard: "board.md",
   dailyNoteName: DEFAULT_DAILY_NOTE,
-  autoTodoSeen: [],
+  dailyGithubSeen: [],
+  pendingDailyDates: [],
 };
 
 export function loadState(ws: string): WsState {
   const raw = readTextIfExists(statePath(ws));
-  if (!raw) return { ...DEFAULTS, autoTodoSeen: [] };
+  if (!raw) return { ...DEFAULTS, dailyGithubSeen: [], pendingDailyDates: [] };
   try {
     const j = JSON.parse(raw);
     return {
-      ...DEFAULTS,
-      ...j,
-      autoTodoSeen: Array.isArray(j?.autoTodoSeen) ? j.autoTodoSeen : [],
+      activeBoard: typeof j?.activeBoard === "string" ? j.activeBoard : DEFAULTS.activeBoard,
+      dailyNoteName:
+        typeof j?.dailyNoteName === "string" ? j.dailyNoteName : DEFAULTS.dailyNoteName,
+      lastDoneClear: typeof j?.lastDoneClear === "string" ? j.lastDoneClear : undefined,
+      dailyActivityDate: typeof j?.dailyActivityDate === "string" ? j.dailyActivityDate :
+        typeof j?.boardDate === "string" ? j.boardDate : undefined,
+      dailyGithubSeen: Array.isArray(j?.dailyGithubSeen) ? j.dailyGithubSeen : [],
+      pendingDailyDates: Array.isArray(j?.pendingDailyDates) ? j.pendingDailyDates : [],
     };
   } catch {
-    return { ...DEFAULTS, autoTodoSeen: [] };
+    return { ...DEFAULTS, dailyGithubSeen: [], pendingDailyDates: [] };
   }
 }
 

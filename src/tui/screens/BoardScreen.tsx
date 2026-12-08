@@ -5,7 +5,7 @@ import { Prompt } from "../components/Prompt.tsx";
 import { TaskDetail } from "../components/TaskDetail.tsx";
 import { openUrl } from "../../platform/opener.ts";
 import * as boards from "../../services/boards.ts";
-import { syncCreatedPrsToTodo } from "../../services/prs.ts";
+import { runDailyCycle } from "../../services/dailyCycle.ts";
 import { logActivity } from "../../services/daily.ts";
 import {
   tasksIn,
@@ -66,17 +66,24 @@ export function BoardScreen({
   const [cardIdx, setCardIdx] = useState(0);
   const [colScroll, setColScroll] = useState(0);
   const [mode, setMode] = useState<Mode>("list");
+  const [addColumn, setAddColumn] = useState("Today");
   const ddPending = useRef<{ idx: number; ts: number } | null>(null);
 
   const reload = (f = file) => setBoard(boards.readBoard(ws, f));
   useEffect(() => reload(), [ws, file]);
 
   const refresh = () => {
-    toast("refreshing PRs…");
-    syncCreatedPrsToTodo(ws)
-      .then((added) => {
+    toast("refreshing GitHub activity…");
+    runDailyCycle(ws)
+      .then((result) => {
         reload();
-        toast(added > 0 ? `+${added} new PR${added === 1 ? "" : "s"}` : "up to date");
+        toast(
+          !result.githubAvailable
+            ? "GitHub unavailable — will retry"
+            : result.added > 0
+              ? `+${result.added} GitHub action${result.added === 1 ? "" : "s"}`
+              : "daily log up to date",
+        );
       })
       .catch(() => toast("refresh failed — check gh auth"));
   };
@@ -101,7 +108,7 @@ export function BoardScreen({
 
   useEffect(() => {
     if (active && mode === "list") {
-      setHints("↑↓ pick card · < > move column · d done · dd delete · ⏎ details · o open PR · n add · r refresh · ←→ column · [ ] board");
+      setHints("↑↓ card · ←→ column · < > move · d done · n today · b backlog · o open PR · r refresh");
     }
   }, [active, mode]);
 
@@ -112,9 +119,17 @@ export function BoardScreen({
 
   const moveCard = (dir: -1 | 1) => {
     if (!col || cards.length === 0 || cols.length === 0) return;
+    if (col.key === "GitHub Activity") {
+      toast("GitHub activity is read-only");
+      return;
+    }
     const dest = (clampedCol + dir + cols.length) % cols.length;
     const target = cols[dest];
     if (!target) return;
+    if (target.key === "GitHub Activity") {
+      toast("GitHub activity is read-only");
+      return;
+    }
     const task = cards[Math.min(cardIdx, cards.length - 1)];
     moveTask(board, task, target.key, 9999);
     if (target.key === "Done") logActivity(ws, "done", task.title, undefined, task.pr);
@@ -155,8 +170,17 @@ export function BoardScreen({
       else if (key.return && selCard) setMode("detail");
       else if (input === "<" || input === ",") moveCard(-1);
       else if (input === ">" || input === ".") moveCard(1);
-      else if (input === "n") setMode("add");
-      else if (input === "d" && selCard) {
+      else if (input === "n") {
+        setAddColumn("Today");
+        setMode("add");
+      } else if (input === "b") {
+        setAddColumn("Backlog");
+        setMode("add");
+      } else if (input === "d" && selCard) {
+        if (col?.key === "GitHub Activity") {
+          toast("GitHub activity is read-only");
+          return;
+        }
         const now = Date.now();
         const p = ddPending.current;
         if (p && p.idx === cardIdx && now - p.ts < 600) {
@@ -276,13 +300,13 @@ export function BoardScreen({
       </Box>
       )}
 
-      {mode === "add" && col ? (
+      {mode === "add" ? (
         <Prompt
-          label={`add to ${col.key}:`}
+          label={`add to ${addColumn}:`}
           onSubmit={(v) => {
             setMode("list");
             if (v.trim()) {
-              addTask(board, col.key, v.trim());
+              addTask(board, addColumn, v.trim());
               persist(board);
             }
           }}

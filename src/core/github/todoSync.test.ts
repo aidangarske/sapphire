@@ -68,4 +68,13 @@ describe("plannedTodoAdds", () => {
     const adds = plannedTodoAdds(prs, new Set(["seen"]), new Set(["onboard"]));
     expect(adds.map((a) => a.url)).toEqual(["fresh"]);
   });
+
+  it("skips PRs outside the wolfSSL organization", () => {
+    const adds = plannedTodoAdds(
+      [pr({ authored: true, repo: "example/widget", url: "school" })],
+      new Set(),
+      new Set(),
+    );
+    expect(adds).toEqual([]);
+  });
 });

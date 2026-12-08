@@ -1,8 +1,12 @@
+import { useBindings as useInput, MouseBox, Button, useMouseNavigation } from "../mouse.tsx";
 import { useMemo, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, usePaste } from "ink";
 import { useTheme } from "../useTheme.tsx";
 import { useInputLock } from "../inputLock.ts";
+import stringWidth from "string-width";
 import * as ed from "../editor.ts";
+
+const graphemes = new Intl.Segmenter(undefined, {granularity: "grapheme"});
 
 function sanitize(input: string): string {
   return input.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
@@ -30,7 +34,9 @@ export function NoteEditor({
   const [top, setTop] = useState(0);
   const [gutter, setGutter] = useState(true);
 
-  const viewH = Math.max(1, height - 2);
+  const close = () => { if (dirty) onSave(ed.toText(state)); else onCancel(); };
+  useMouseNavigation({leave:close, back:close, forward:() => {}}, 10);
+  const viewH = Math.max(1, height - 4);
   const gutterW = gutter ? Math.max(2, String(state.lines.length).length) : 0;
   const viewW = Math.max(10, width - 4 - gutterW);
 
@@ -40,6 +46,7 @@ export function NoteEditor({
   };
   const move = (fn: (s: ed.EditorState) => ed.EditorState) => setState((s) => fn(s));
 
+  usePaste((text) => { const clean = sanitize(text); if (clean) edit(s => ed.insert(s, clean)); });
   useInput((input, key) => {
     // Treat Cmd as Ctrl: kitty reports it as super; Ghostty keybinds send it as
     // an ESC-prefixed key (meta). Accept both alongside real Ctrl.
@@ -98,7 +105,16 @@ export function NoteEditor({
         <Text color={onCursorRow ? c.accent : c.border}>{num} </Text>
       ) : null;
       out.push(
-        <Box key={vi} flexDirection="row">
+        <MouseBox key={vi} flexDirection="row" onClick={({x}) => {
+          const cell = Math.max(0, x - (gutter ? gutterW + 1 : 0));
+          let col = seg.start, used = 0;
+          for (const {segment} of graphemes.segment(slice)) {
+            used += stringWidth(segment);
+            if (used > cell) break;
+            col += segment.length;
+          }
+          move(s => ({...s, row:seg.row, col}));
+        }}>
           {gutterEl}
           {onCursorRow ? (
             <Text wrap="truncate">
@@ -113,7 +129,7 @@ export function NoteEditor({
               {slice.length ? slice : " "}
             </Text>
           )}
-        </Box>,
+        </MouseBox>,
       );
     }
     return out;
@@ -130,12 +146,15 @@ export function NoteEditor({
           Ln {state.row + 1}, Col {state.col + 1} · {state.lines.length} lines
         </Text>
       </Box>
-      <Box flexDirection="column" flexGrow={1} borderStyle="round" borderColor={c.accent} paddingX={1}>
+      <MouseBox onScroll={d => move(s => ed.moveByRows(s,d))} flexDirection="column" flexGrow={1} borderStyle="round" borderColor={c.accent} paddingX={1}>
         {rows}
+      </MouseBox>
+      <Box flexWrap="wrap">
+        <Button onClick={() => onSave(ed.toText(state))} color={c.accentHi}>[Save] </Button>
+        <Button onClick={close} color={c.muted}>[Close] </Button>
+        <Button onClick={onCancel} color={c.muted}>[Discard] </Button>
+        <Button onClick={() => setGutter(v => !v)} color={c.muted}>[{gutter ? "Hide" : "Show"} numbers]</Button>
       </Box>
-      <Text color={c.muted}>
-        ⌘/Ctrl+S save · Esc close · ⌘Q discard · ⌘G {gutter ? "hide" : "show"} nums · ⌥-drag selects text only
-      </Text>
     </Box>
   );
 }

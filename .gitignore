@@ -38,3 +38,6 @@ build/app-icon.png
 /notes/
 /tasks/
 /config/
+
+# Python watcher bytecode
+__pycache__/

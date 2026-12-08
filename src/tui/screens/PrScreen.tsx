@@ -1,10 +1,15 @@
+import { useListWindow } from "../useListWindow.ts";
+import { useBindings as useInput, MouseBox, Button, useMouseNavigation } from "../mouse.tsx";
 import { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
 import { useTheme } from "../useTheme.tsx";
 import * as prsvc from "../../services/prs.ts";
-import { needsAttention, readyForReview } from "../../core/github/types.ts";
+import { needsAttention, readyForReview, prKey } from "../../core/github/types.ts";
 import { openUrl } from "../../platform/opener.ts";
 import type { Pr } from "../../core/github/types.ts";
+import { PrRow, groupPrs, rowKey } from "../components/PrList.tsx";
+import { usePrWatcher } from "../components/PrWatcher.tsx";
+import type { PrPanel } from "../usePrPanel.ts";
 import type { ThemeTokens } from "../theme.ts";
 
 type Cat = "all" | "created" | "attention" | "review" | "assigned" | "ready";
@@ -16,30 +21,6 @@ const CATS: { id: Cat; label: string; key: string }[] = [
   { id: "assigned", label: "Assigned", key: "f" },
   { id: "ready", label: "Ready for review", key: "g" },
 ];
-
-function ciGlyph(ci: Pr["ci"], c: ThemeTokens): { g: string; color: string } {
-  switch (ci) {
-    case "failing":
-      return { g: "✗", color: c.bad };
-    case "pending":
-      return { g: "●", color: c.warn };
-    case "passing":
-      return { g: "✓", color: c.ok };
-    default:
-      return { g: "○", color: c.muted };
-  }
-}
-
-function reviewGlyph(review: Pr["review"], c: ThemeTokens): { g: string; color: string } | null {
-  switch (review) {
-    case "approved":
-      return { g: "✓", color: c.ok };
-    case "changes_requested":
-      return { g: "✎", color: c.bad };
-    default:
-      return null;
-  }
-}
 
 function reviewWord(review: Pr["review"]): { label: string; tone: "ok" | "bad" | "warn" | "muted" } {
   switch (review) {
@@ -56,6 +37,7 @@ function reviewWord(review: Pr["review"]): { label: string; tone: "ok" | "bad" |
 
 const CI_WORD: Record<Pr["ci"], string> = {
   failing: "failing",
+  cancelled: "cancelled",
   pending: "pending",
   passing: "passing",
   "no-checks": "no checks",
@@ -91,166 +73,99 @@ function inCat(p: Pr, cat: Cat): boolean {
   }
 }
 
-export function PrScreen({
-  ws,
-  active,
-  height,
-  setHints,
-  toast,
-}: {
-  ws: string;
-  active: boolean;
-  height: number;
-  setHints: (h: string) => void;
-  toast: (t: string) => void;
+export function PrScreen({ active, height, width, setHints, toast, panel, initialKey = "", onBack, onWatcher }: {
+  active: boolean; height: number; width: number;
+  setHints: (h: string) => void; toast: (t: string) => void;
+  panel: PrPanel; initialKey?: string; onBack?: () => void; onWatcher: (key: string) => void;
 }) {
   const c = useTheme();
   const me = prsvc.cachedLogin();
-  const [prs, setPrs] = useState<Pr[]>(() => prsvc.cachedPrs());
+  const { prs, prStatus: status } = panel;
   const [cat, setCat] = useState<Cat>("all");
-  const [sel, setSel] = useState(0);
-  const [status, setStatus] = useState<string>(prsvc.cachedPrs().length ? "" : "loading…");
-
-  const refresh = () => {
-    setStatus("refreshing…");
-    prsvc
-      .fetchPrs()
-      .then((list) => {
-        setPrs(list);
-        setStatus("");
-      })
-      .catch((e) => setStatus(e?.code === "gh-missing" ? "gh not installed" : "gh auth needed — run: gh auth login"));
-  };
-  useEffect(() => {
-    refresh();
-  }, []);
-
+  const [selected, setSelected] = useState(initialKey);
   const filtered = useMemo(() => prs.filter((p) => inCat(p, cat)), [prs, cat]);
-
-  // Group by repo (repos alphabetical, PRs newest-first within each).
-  const groups = useMemo(() => {
-    const map = new Map<string, Pr[]>();
-    for (const p of filtered) {
-      const arr = map.get(p.repo);
-      if (arr) arr.push(p);
-      else map.set(p.repo, [p]);
-    }
-    return [...map.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([repo, list]) => ({ repo, list }));
-  }, [filtered]);
-
-  const ordered = useMemo(() => groups.flatMap((g) => g.list), [groups]);
-  const selIdx = Math.min(sel, Math.max(0, ordered.length - 1));
+  const items = useMemo(() => groupPrs(filtered), [filtered]);
+  const ordered = useMemo(() => items.flatMap((row) => row.kind === "pr" ? [row.pr] : []), [items]);
+  const selIdx = Math.max(0, ordered.findIndex((p) => prKey(p).toLowerCase() === selected.toLowerCase()));
   const current = ordered[selIdx];
-
-  // Flatten to render rows: a header per repo, then its PRs.
-  type Row = { kind: "header"; repo: string; count: number } | { kind: "pr"; pr: Pr; idx: number };
-  const items = useMemo<Row[]>(() => {
-    const out: Row[] = [];
-    let idx = 0;
-    for (const g of groups) {
-      out.push({ kind: "header", repo: g.repo, count: g.list.length });
-      for (const pr of g.list) out.push({ kind: "pr", pr, idx: idx++ });
-    }
-    return out;
-  }, [groups]);
-
+  const focusKey = current ? prKey(current) : "";
+  const watcher = usePrWatcher(active, focusKey, width, height, prs, "prs", () => onWatcher(focusKey));
+  const move = (n: number) => {
+    if (ordered.length) setSelected(prKey(ordered[(selIdx + n % ordered.length + ordered.length) % ordered.length]));
+  };
+  useMouseNavigation({forward: current ? () => openUrl(current.url) : undefined}, 1, active && !watcher.modal);
   useEffect(() => {
-    if (active)
-      setHints("↑↓ move · ←→/asdfg category · ⏎ open · n task · N all-in-repo · r refresh · ? help");
-  }, [active]);
+    if (active) setHints(watcher.modal ? watcher.hints : onBack ? "sessionPrs" : "prs");
+  }, [active, watcher.modal, watcher.hints, setHints, onBack]);
 
   useInput(
     (input, key) => {
-      const n = ordered.length;
-      if (key.upArrow || input === "k") setSel((s) => (n ? (s - 1 + n) % n : 0));
-      else if (key.downArrow || input === "j") setSel((s) => (n ? (s + 1) % n : 0));
+      if ((key.escape || key.leftArrow) && onBack) { onBack(); return; }
+      if (key.upArrow || input === "k") move(-1);
+      else if (key.downArrow || input === "j") move(1);
       else if (key.leftArrow) {
         const i = CATS.findIndex((x) => x.id === cat);
         setCat(CATS[(i - 1 + CATS.length) % CATS.length].id);
-        setSel(0);
+        setSelected("");
       } else if (key.rightArrow) {
         const i = CATS.findIndex((x) => x.id === cat);
         setCat(CATS[(i + 1) % CATS.length].id);
-        setSel(0);
+        setSelected("");
       } else if (input && "asdfg".includes(input)) {
         const hit = CATS.find((x) => x.key === input);
         if (hit) {
           setCat(hit.id);
-          setSel(0);
+          setSelected("");
         }
       } else if (key.return && current) {
         openUrl(current.url);
         toast("opened in browser");
-      } else if (input === "n" && current) {
-        toast(prsvc.createTaskFromPr(ws, current) ? "task created" : "already filed");
-      } else if (input === "N" && current) {
-        const repoPrs = filtered.filter((p) => p.repo === current.repo);
-        const filed = repoPrs.reduce((n, p) => n + (prsvc.createTaskFromPr(ws, p) ? 1 : 0), 0);
-        toast(`filed ${filed} from ${current.repo.split("/").pop()}`);
-      } else if (input === "r") refresh();
+      } else if (input === "r") panel.refresh();
     },
-    { isActive: active },
+    { isActive: active && !watcher.modal },
   );
 
-  const rows = Math.max(3, height - 5);
-  const focusItem = items.findIndex((it) => it.kind === "pr" && it.idx === selIdx);
-  const start =
-    items.length > rows && focusItem >= 0
-      ? Math.max(0, Math.min(focusItem - Math.floor(rows / 2), items.length - rows))
-      : 0;
+  const rows = Math.max(1, height - 6);
+  const focusItem = items.findIndex((it) => it.kind === "pr" && prKey(it.pr) === focusKey);
+  const {start, scroll} = useListWindow(items.length, Math.max(0, focusItem), rows);
   const shown = items.slice(start, start + rows);
 
   return (
-    <Box flexDirection="column" height={height}>
-      <Box>
+    <Box flexDirection="column" height={height} width={width}>
+      {watcher.header}
+      {watcher.overlay ?? <>
+      <Box flexWrap="wrap" flexShrink={0}>
         {CATS.map((x) => {
           const on = x.id === cat;
           const count = prs.filter((p) => inCat(p, x.id)).length;
           return (
-            <Text key={x.id} color={on ? c.bg0 : c.muted} backgroundColor={on ? c.accent : undefined} bold={on}>
+            <Button key={x.id} onClick={watcher.modal ? undefined : () => { setCat(x.id); setSelected(""); }} color={on ? c.bg0 : c.muted} backgroundColor={on ? c.accent : undefined} bold={on}>
               {" "}
               {x.label} {count}{" "}
               <Text> </Text>
-            </Text>
+            </Button>
           );
         })}
-        {status ? <Text color={c.warn}>  {status}</Text> : null}
+        {status && <Text color={c.warn}>  {status}</Text>}
       </Box>
-      <Box flexDirection="column" borderStyle="round" borderColor={c.border} paddingX={1} flexGrow={1}>
+      <MouseBox onScroll={watcher.modal ? undefined : (d) => {
+        scroll(d);
+        if (ordered.length) setSelected(prKey(ordered[Math.max(0, Math.min(selIdx + d, ordered.length - 1))]));
+      }} flexDirection="column" borderStyle="round" borderColor={c.border} paddingX={1} flexGrow={1}>
         {ordered.length === 0 ? (
           <Text color={c.muted}>{status || "no PRs in this category"}</Text>
         ) : (
-          shown.map((it) => {
-            if (it.kind === "header") {
-              return (
-                <Text key={`h:${it.repo}`} color={c.accent} bold wrap="truncate">
-                  {it.repo} ({it.count})
-                </Text>
-              );
-            }
-            const p = it.pr;
-            const isSel = it.idx === selIdx;
-            const { g, color } = ciGlyph(p.ci, c);
-            const rg = reviewGlyph(p.review, c);
-            return (
-              <Text key={p.url} wrap="truncate" backgroundColor={isSel ? c.bg3 : undefined}>
-                {"  "}
-                <Text color={color}>{g} </Text>
-                <Text color={rg ? rg.color : c.muted}>{rg ? rg.g : " "} </Text>
-                <Text color={p.authored ? c.accent : c.muted} bold={p.authored}>
-                  {`#${p.number}`.padEnd(7)}
-                </Text>
-                <Text color={isSel ? c.accentHi : c.text}>{p.title}</Text>
-                {p.draft ? <Text color={c.muted}> (draft)</Text> : null}
-                {p.conflict ? <Text color={c.bad}> ⚠</Text> : null}
-              </Text>
-            );
+          shown.map((row) => {
+            const key = row.kind === "pr" ? prKey(row.pr) : "";
+            return <PrRow key={rowKey(row)} row={row} c={c} selected={!!key && key === focusKey}
+              watched={watcher.watched.has(key.toLowerCase())}
+              onToggle={key && watcher.toggle && !watcher.modal ? () => { setSelected(key); watcher.toggle?.(key); } : undefined}
+              onClick={row.kind === "pr" && !watcher.modal ? (double) => { setSelected(key); if (double) openUrl(row.pr.url); } : undefined} />;
           })
         )}
-      </Box>
-      {current ? <DetailLine pr={current} me={me} c={c} /> : null}
+      </MouseBox>
+      </>}
+      {watcher.footer || (!watcher.overlay && current ? <DetailLine pr={current} me={me} c={c} /> : null)}
     </Box>
   );
 }

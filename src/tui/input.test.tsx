@@ -26,20 +26,26 @@ function tmpWorkspace(): string {
 }
 
 describe("TUI input routing", () => {
-  it("switches views with 1/2/3 and opens help with ?", async () => {
+  it("opens on PRs and cycles through Watcher, Top and Notes in shortcut order", async () => {
     const r = render(<App ws={WS} suspendAndEdit={async () => {}} />);
     cleanups.push(r.unmount);
     await tick();
-    expect(r.lastFrame()).toMatch(/notes|Welcome/);
+    expect(r.lastFrame()).toContain("Needs attention");
 
-    r.stdin.write("2"); // board
+    for (const expected of ["Watcher station", "Claude sessions", "Daily Notes", "Needs attention"]) {
+      r.stdin.write("\t");
+      await tick();
+      expect(r.lastFrame()).toContain(expected);
+    }
+    r.stdin.write("\x1b[Z"); // Shift-Tab wraps back to Notes
     await tick();
-    expect(r.lastFrame()).toContain("Todo");
-    expect(r.lastFrame()).toContain("In Progress");
+    expect(r.lastFrame()).toContain("Daily Notes");
 
-    r.stdin.write("3"); // prs
-    await tick();
-    expect(r.lastFrame()).toContain("Created");
+    for (const [key, expected] of [["2","Watcher station"], ["1","Needs attention"], ["3","Claude sessions"], ["4","Daily Notes"]]) {
+      r.stdin.write(key);
+      await tick();
+      expect(r.lastFrame()).toContain(expected);
+    }
 
     r.stdin.write("?"); // help overlay
     await tick();
@@ -49,13 +55,10 @@ describe("TUI input routing", () => {
     await tick();
     expect(r.lastFrame()).not.toContain("keybindings");
 
-    r.stdin.write("1"); // back to notes
-    await tick();
-    expect(r.lastFrame()).toMatch(/Welcome|Daily Notes/);
-
     r.stdin.write(":"); // command palette
     await tick();
-    expect(r.lastFrame()).toContain("Go to Board");
+    expect(r.lastFrame()).toContain("Go to Notes");
+    expect(r.lastFrame()).not.toContain("Go to Board");
     r.stdin.write("Pull"); // filter
     await tick();
     expect(r.lastFrame()).toContain("Go to Pull Requests");
@@ -67,6 +70,7 @@ describe("TUI input routing", () => {
 
   it("updates Daily Notes from a staged nightly log with u", async () => {
     const tmp = tmpWorkspace();
+    fs.rmSync(join(tmp, "tasks"), { recursive: true });
     const stage = fs.mkdtempSync(join(tmpdir(), "sapphire-stage-test-"));
     const oldStageDir = process.env.SAPPHIRE_DAILY_LOG_DIR;
     process.env.SAPPHIRE_DAILY_LOG_DIR = stage;
@@ -94,89 +98,18 @@ describe("TUI input routing", () => {
     setWorkspaceRoot(WS);
   });
 
-  it("navigates the board and moves a card between columns", async () => {
-    const tmp = tmpWorkspace();
-    setWorkspaceRoot(tmp);
-
-    const r = render(<App ws={tmp} suspendAndEdit={async () => {}} />);
-    cleanups.push(r.unmount);
-    r.stdin.write("2"); // board view
-    await tick();
-    r.stdin.write("j"); // move card selection down
-    await tick();
-    r.stdin.write(">"); // move card to next column
-    await tick();
-    // board.md on disk should still be valid markdown with the same columns
-    const board = fs.readFileSync(`${tmp}/tasks/board.md`, "utf8");
-    expect(board).toContain("## Todo");
-    expect(board).toContain("## In Progress");
-    setWorkspaceRoot(WS);
-  });
-
-  it("wraps selection: up at the top jumps to the bottom card", async () => {
+  it("typing in a new note title does not fire global shortcuts (t/theme, etc.)", async () => {
     const r = render(<App ws={WS} suspendAndEdit={async () => {}} />);
     cleanups.push(r.unmount);
-    r.stdin.write("2"); // board, Todo focused, first card selected
+    r.stdin.write("4"); // Notes
     await tick();
-    r.stdin.write("\x1b[A"); // up arrow at the top -> should wrap to the last card
+    r.stdin.write("n"); // open the new-note input
     await tick();
-    r.stdin.write("\r"); // open detail on whatever is now selected
-    await tick();
-    const f = r.lastFrame() ?? "";
-    // demo Todo column's last card is "Sketch the board layout"
-    expect(f).toContain("Sketch the board layout");
-    r.stdin.write("\x1b");
-    await tick();
-    setWorkspaceRoot(WS);
-  });
-
-  it("Enter opens the task detail panel with full title and notes", async () => {
-    const r = render(<App ws={WS} suspendAndEdit={async () => {}} />);
-    cleanups.push(r.unmount);
-    r.stdin.write("2"); // board
-    await tick();
-    r.stdin.write("\r"); // open detail on the selected card
+    expect(r.lastFrame()).toContain("new note:");
+    r.stdin.write("test note"); // contains 't' which used to cycle the theme
     await tick();
     const f = r.lastFrame() ?? "";
-    expect(f).toContain("column:"); // detail panel chrome
-    expect(f).toContain("Write the README"); // full (untruncated) title
-    expect(f).toContain("Esc close");
-    r.stdin.write("\x1b"); // esc closes detail
-    await tick();
-    expect(r.lastFrame()).not.toContain("Esc close");
-    setWorkspaceRoot(WS);
-  });
-
-  it("d marks a card done, dd (d twice) deletes it", async () => {
-    const tmp = tmpWorkspace();
-    setWorkspaceRoot(tmp);
-    const board = () => fs.readFileSync(`${tmp}/tasks/board.md`, "utf8");
-
-    const r = render(<App ws={tmp} suspendAndEdit={async () => {}} />);
-    cleanups.push(r.unmount);
-    r.stdin.write("2"); // board, first Todo card selected
-    await tick();
-    r.stdin.write("d"); // mark done
-    await tick();
-    expect(board()).toContain("- [x] Write the README");
-    r.stdin.write("d"); // second d within window -> delete
-    await tick();
-    expect(board()).not.toContain("Write the README");
-    setWorkspaceRoot(WS);
-  });
-
-  it("typing in a task box does not fire global shortcuts (t/theme, etc.)", async () => {
-    const r = render(<App ws={WS} suspendAndEdit={async () => {}} />);
-    cleanups.push(r.unmount);
-    r.stdin.write("2"); // board
-    await tick();
-    r.stdin.write("n"); // open the add-task input
-    await tick();
-    expect(r.lastFrame()).toContain("add to Todo");
-    r.stdin.write("test task"); // contains 't' which used to cycle the theme
-    await tick();
-    const f = r.lastFrame() ?? "";
-    expect(f).toContain("test task"); // typed literally into the box
+    expect(f).toContain("test note"); // typed literally into the box
     expect(f).not.toContain("theme:"); // 't' did NOT trigger the theme toast
     setWorkspaceRoot(WS);
   });

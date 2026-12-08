@@ -1,4 +1,4 @@
-import type { Pr } from "./types.ts";
+import { isWolfsslRepo, type Pr } from "./types.ts";
 
 export interface TodoAdd {
   title: string;
@@ -8,7 +8,7 @@ export interface TodoAdd {
 // True when a PR should land on your board: authored by you, assigned to you, or
 // your review is requested.
 export function isMine(p: Pr): boolean {
-  return p.authored || p.assigned || p.review_requested_of_me;
+  return isWolfsslRepo(p.repo) && (p.authored || p.assigned || p.review_requested_of_me);
 }
 
 // Board title for a PR, prefixed by how it concerns you and the repo, e.g.

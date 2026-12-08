@@ -9,4 +9,4 @@ export const notePath = (ws: string, name: string) => `${notesDir(ws)}/${name}.m
 export const boardFilePath = (ws: string, file: string) => `${tasksDir(ws)}/${file}`;
 
 export const BOARD_TEMPLATE =
-  "## Todo\n\n## In Progress\n\n## Blocked\n\n## Done\n\n## Want To Do\n";
+  "## Today\n\n## In Progress\n\n## GitHub Activity\n\n## Done\n\n## Backlog\n";

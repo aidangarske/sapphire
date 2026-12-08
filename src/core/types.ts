@@ -22,7 +22,15 @@ export interface NotesIndex {
   ids: Record<string, number>;
 }
 
-export type ActAction = "done" | "blocked" | "inprogress";
+export type ActAction =
+  | "done"
+  | "blocked"
+  | "inprogress"
+  | "opened"
+  | "reviewed"
+  | "merged"
+  | "closed"
+  | "reopened";
 
 export interface Activity {
   ts: number;

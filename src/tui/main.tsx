@@ -8,10 +8,7 @@ import { setWorkspaceRoot, ensureWorkspace } from "../platform/fs.ts";
 import { rememberWorkspace, loadConfig } from "../platform/config.ts";
 import { openInEditor } from "../platform/editor.ts";
 
-// Alt screen + hidden cursor + alternate-scroll mode (?1007). Alternate scroll
-// makes the wheel send arrow keys to the app WITHOUT capturing the mouse, so the
-// terminal's native text selection / copy-paste still works. Full mouse tracking
-// (?1000/?1006) is opt-in only, since it does disable selection.
+// SGR reports carry the terminal coordinates used by the interactive controls.
 const mouseOn = () => loadConfig().mouse === true;
 const enterAlt = () =>
   process.stdout.write(
@@ -19,7 +16,7 @@ const enterAlt = () =>
   );
 const leaveAlt = () =>
   process.stdout.write(
-    (mouseOn() ? "\x1b[?1000l\x1b[?1006l" : "") + "\x1b[?1007l\x1b[?25h\x1b[?1049l",
+    "\x1b[?1000l\x1b[?1006l\x1b[?1007l\x1b[?25h\x1b[?1049l",
   );
 
 function resolveOrCreateWorkspace(): string {
@@ -58,7 +55,7 @@ function Root({
 export async function launchTui(): Promise<void> {
   if (!process.stdout.isTTY || !process.stdin.isTTY) {
     process.stderr.write(
-      "Sapphire's interactive UI needs a terminal. Try a subcommand, e.g. `sapphire board`.\n",
+      "Sapphire's interactive UI needs a terminal. Try a subcommand, e.g. `sapphire note ls`.\n",
     );
     process.exitCode = 1;
     return;
@@ -72,8 +69,7 @@ export async function launchTui(): Promise<void> {
     if (!run) return;
     await run(() => {
       leaveAlt();
-      openInEditor(file);
-      enterAlt();
+      try { openInEditor(file); } finally { enterAlt(); }
     });
   };
 

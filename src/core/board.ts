@@ -1,6 +1,6 @@
 // Columns are user-editable, so a key is any heading text. COLUMN_KEYS is only
 // the default set seeded into a blank board.
-export const COLUMN_KEYS = ["Todo", "In Progress", "Blocked", "Done", "Want To Do"] as const;
+export const COLUMN_KEYS = ["Today", "In Progress", "GitHub Activity", "Done", "Backlog"] as const;
 export type ColumnKey = string;
 
 export interface Task {

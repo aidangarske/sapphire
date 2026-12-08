@@ -25,7 +25,7 @@ usage:
   ./install.sh [options]
 
 options:
-  --dir <path>       install here instead of /usr/local/bin (or ~/.local/bin)
+  --dir <path>       install to a custom directory
   --version <tag>    install a specific release tag (default: latest)
   --main             build the latest main branch instead of the last release
   --from-source      same as --main
@@ -77,8 +77,8 @@ STAGED="$TMP/sapphire"
 
 pick_install_dir() {
   if [ -n "$INSTALL_DIR" ]; then printf '%s\n' "$INSTALL_DIR"; return; fi
+  if [ "$OS" = linux ]; then printf '%s\n' "$HOME/.local/bin"; return; fi
   if [ -w /usr/local/bin ]; then printf '%s\n' /usr/local/bin; return; fi
-  if [ -d /usr/local/bin ] && command -v sudo >/dev/null 2>&1; then printf '%s\n' /usr/local/bin; return; fi
   printf '%s\n' "$HOME/.local/bin"
 }
 
@@ -116,7 +116,7 @@ build_from_source() {
   local commit
   commit="$( (cd "$srcdir" && git rev-parse --short=7 HEAD) 2>/dev/null || echo "")"
   say "building from source ($srcdir${commit:+ @ $commit})"
-  ( cd "$srcdir" && "$BUN" install --silent >/dev/null && \
+  ( cd "$srcdir" && "$BUN" install --frozen-lockfile --silent >/dev/null && \
     SAPPHIRE_CHANNEL=main SAPPHIRE_COMMIT="$commit" PATH="$(dirname "$BUN"):$PATH" \
       bash scripts/build.sh "$STAGED" >/dev/null ) || die "build failed"
 }
@@ -124,6 +124,7 @@ build_from_source() {
 if [ "$FROM_SOURCE" = 1 ]; then
   build_from_source
 elif ! download_release; then
+  [ "$VERSION" = latest ] || die "no binary for $PLATFORM in release $VERSION"
   warn "no published binary for $PLATFORM at $VERSION — building from source instead"
   build_from_source
 fi
@@ -135,6 +136,7 @@ if [ "$OS" = macos ]; then
   xattr -dr com.apple.quarantine "$STAGED" 2>/dev/null || true
 fi
 
+VER="$("$STAGED" --version)" || die "the downloaded binary cannot run on this machine"
 DEST_DIR="$(pick_install_dir)"
 DEST="$DEST_DIR/sapphire"
 if ! mkdir -p "$DEST_DIR" 2>/dev/null; then
@@ -149,8 +151,20 @@ else
   sudo chmod +x "$DEST"
 fi
 
-VER="$("$DEST" --version 2>/dev/null || true)"
-[ -n "$VER" ] || die "installed $DEST but it did not run"
+
+# Existing Mac router LaunchAgents call this managed entry point. Forward them
+# to the same backend and watcher version used by the new TUI.
+if [ "$OS" = macos ] && [ -f "$HOME/.local/share/claude-pr-router/.managed" ] && "$DEST" watcher backend >/dev/null 2>&1; then
+  launcher="$HOME/.local/bin/pr-watcher"
+  old_worker="$HOME/.local/share/claude-pr-router/scripts/pr-watcher"
+  if { [ -L "$launcher" ] && [ "$(readlink "$launcher")" = "$old_worker" ]; } ||
+     { [ -f "$launcher" ] && [ ! -L "$launcher" ] && head -n 2 "$launcher" | grep -qx '# Sapphire managed watcher launcher'; }; then
+    shim="$(mktemp "$HOME/.local/bin/.sapphire-watcher.XXXXXX")"
+    printf '#!/usr/bin/env bash\n# Sapphire managed watcher launcher\nexec %q watcher "$@"\n' "$(cd "$DEST_DIR" && pwd)/sapphire" > "$shim"
+    chmod 700 "$shim"
+    mv -f "$shim" "$launcher"
+  fi
+fi
 
 printf '%s✓%s installed %s -> %s\n' "$C_OK" "$C_OFF" "$VER" "$DEST"
 case ":$PATH:" in

@@ -1,10 +1,13 @@
+import { useBindings as useInput, MouseBox, Button, useMouseNavigation } from "../mouse.tsx";
 import { useEffect, useMemo, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useListWindow } from "../useListWindow.ts";
 import { useTheme } from "../useTheme.tsx";
 import { Prompt } from "../components/Prompt.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
 import { useInputLock } from "../inputLock.ts";
 import * as notes from "../../services/notes.ts";
+import { loadState } from "../../platform/wsState.ts";
 import type { OrderedNote } from "../../core/types.ts";
 
 type Mode = "list" | "new" | "rename" | "search" | "confirm-delete";
@@ -51,6 +54,7 @@ export function NotesScreen({
   const [mode, setMode] = useState<Mode>("list");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<{ path: string; name: string; text: string } | null>(null);
+  const dailyNoteFile = `${loadState(ws).dailyNoteName}.md`;
 
   const openEditor = (path: string, name: string) => {
     try {
@@ -100,11 +104,14 @@ export function NotesScreen({
   const selIdx = Math.min(sel, Math.max(0, filtered.length - 1));
   const current = filtered[selIdx];
 
-  useEffect(() => {
-    if (active && mode === "list") {
-      setHints("↑↓ note · e/⏎ edit · E $EDITOR · n new · r rename · d delete · / search · u update log · ? help");
-    }
-  }, [active, mode]);
+  const openNote = (note: OrderedNote | undefined) => {
+    if (!note) return;
+    if (note.name === dailyNoteFile) void suspendAndEdit(note.path).then(reload);
+    else openEditor(note.path, note.name);
+  };
+  const selectBy = (delta: number) => setSel((n) => Math.max(0, Math.min(filtered.length - 1, n + delta)));
+  useMouseNavigation({forward: () => openNote(current)}, 1, active && !editing && mode === "list");
+  useEffect(() => { if (active) setHints(!editing && mode === "list" ? "notes" : ""); }, [active, editing, mode, setHints]);
 
   useInput(
     (input, key) => {
@@ -119,8 +126,11 @@ export function NotesScreen({
       else if (input === "n") setMode("new");
       else if (input === "r" && current) setMode("rename");
       else if (input === "d" && current) setMode("confirm-delete");
+      else if (key.escape && query) { setQuery(""); setSel(0); }
       else if (input === "/") setMode("search");
-      else if ((key.return || input === "e") && current) openEditor(current.path, current.name);
+      else if ((key.return || input === "e") && current) {
+        openNote(current);
+      }
       else if (input === "E" && current) {
         void suspendAndEdit(current.path).then(reload);
       }
@@ -131,7 +141,7 @@ export function NotesScreen({
   // Two body rows + a spacer per note; window the list around the selection.
   const per = 3;
   const viewNotes = Math.max(1, Math.floor((height - 1) / per));
-  const start = Math.max(0, Math.min(selIdx - Math.floor(viewNotes / 2), Math.max(0, filtered.length - viewNotes)));
+  const {start, scroll} = useListWindow(filtered.length, selIdx, viewNotes);
   const shown = filtered.slice(start, start + viewNotes);
 
   if (editing) {
@@ -148,7 +158,7 @@ export function NotesScreen({
   }
 
   return (
-    <Box flexDirection="column" height={height} width={width}>
+    <MouseBox flexDirection="column" height={height} width={width} onScroll={mode === "list" ? (d) => { scroll(d); selectBy(d); } : undefined}>
       {mode === "search" ? (
         <Prompt
           label="/"
@@ -205,22 +215,24 @@ export function NotesScreen({
           onNo={() => setMode("list")}
         />
       ) : (
-        <Text color={c.muted}>
-          {filtered.length} notes{query ? ` · "${query}" (Esc clears)` : ""}
-        </Text>
+        <Box><Text color={c.muted}>{filtered.length} notes{query ? ` · "${query}" ` : ""}</Text>
+          {query && <Button color={c.accentHi} onClick={() => { setQuery(""); setSel(0); }}>[Clear]</Button>}</Box>
       )}
 
       {filtered.length === 0 ? (
         <Text color={c.muted}>No notes yet. Press n to create one.</Text>
       ) : (
-        shown.map((n) => {
+        shown.map((n, i) => {
           const isSel = n.path === current?.path;
           const title = n.name.replace(/\.md$/, "");
-          const snippet = n.snippet ?? previews.get(n.path) ?? "";
+          const isDaily = n.name === dailyNoteFile;
+          const snippet = isDaily
+            ? n.path
+            : n.snippet ?? previews.get(n.path) ?? "";
           const titleLine = `${isSel ? "▸ " : "  "}${title}`;
-          const subLine = `   ${fmtDate(n.modified)}  ${snippet}`;
+          const subLine = isDaily ? `   ${snippet}` : `   ${fmtDate(n.modified)}  ${snippet}`;
           return (
-            <Box key={n.path} flexDirection="column">
+            <MouseBox key={n.path} flexDirection="column" onClick={mode === "list" ? ({double}) => { setSel(start + i); if (double) openNote(n); } : undefined}>
               <Text
                 bold
                 color={isSel ? c.accentHi : c.text}
@@ -233,24 +245,23 @@ export function NotesScreen({
                 {isSel ? pad(subLine, width) : subLine}
               </Text>
               <Text> </Text>
-            </Box>
+            </MouseBox>
           );
         })
       )}
-    </Box>
+    </MouseBox>
   );
 }
 
 function ConfirmDelete({ name, onYes, onNo }: { name: string; onYes: () => void; onNo: () => void }) {
   const c = useTheme();
   useInputLock();
+  useMouseNavigation({back: onNo, leave: onNo, forward: () => {}}, 10);
   useInput((input, key) => {
     if (input === "y" || input === "Y") onYes();
     else if (input === "n" || input === "N" || key.escape) onNo();
   });
   return (
-    <Text color={c.bad}>
-      delete "{name}"? (y/n)
-    </Text>
+    <Box><Text color={c.bad}>Delete "{name}"? </Text><Button onClick={onNo}>[Cancel] </Button><Button color={c.bad} onClick={onYes}>[Delete]</Button></Box>
   );
 }

@@ -1,0 +1,30 @@
+# Watching PRs
+
+Install Python 3.9 or newer, GitHub CLI, and either Codex CLI or Claude Code. Sign in to GitHub with `gh auth login`, then sign in to the AI CLI you plan to use. The watcher runs as your user.
+
+Pick a PR in **PRs** and press `w`. Click **Codex** or **Claude** in **Watcher** (or press `b`) to choose the backend for future diagnoses. Both get the same grouped evidence and return a short structured report. Sapphire handles polling and retry decisions. It starts a background worker when you select a PR, and stops when all selected PRs pass or you pause monitoring. After a reboot, open Sapphire to resume your saved watchlist.
+
+From an SSH terminal you can do the same things:
+
+```sh
+sapphire watcher backend claude
+sapphire watcher watch 'owner/repo#123'
+sapphire watcher status --json
+sapphire watcher report 'owner/repo#123'
+sapphire watcher feedback 'owner/repo#123' --latest
+sapphire watcher unwatch 'owner/repo#123'
+```
+
+Use `--copy` with `feedback` or `report` on a desktop. Linux uses `wl-copy` on Wayland, or `xclip` / `xsel` on X11. Over SSH, omit `--copy` to print the text. Desktop alerts use `notify-send` when available. Findings are always available in Watcher.
+
+The optional [PR watcher skill](../watcher/skills/pr-ci-watcher) teaches an interactive Codex or Claude session how to read the same reports. The background worker already includes its classification instructions.
+
+## Optional wolfSSL Jenkins access
+
+For private build logs, create a Jenkins API token under your own Jenkins account. Save the following in `~/.config/sapphire/jenkins.netrc` (under `$XDG_CONFIG_HOME` when set). Use your own login and token for the placeholders.
+
+```text
+machine cloud.wolfssl-test.com login YOUR_LOGIN password YOUR_API_TOKEN
+```
+
+Run `chmod 600 ~/.config/sapphire/jenkins.netrc`, then click **Connect wolfSSL Jenkins** or run `sapphire watcher jenkins-connect`. Sapphire verifies the identity and reads the numbered build’s console, test results, and relevant artifacts. Jenkins retest comments are manual. Existing Mac installs can also use their Sapphire Jenkins sign-in window.

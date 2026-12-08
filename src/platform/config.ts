@@ -10,9 +10,7 @@ export interface GlobalConfig {
 
 const DEFAULTS: GlobalConfig = {
   theme: "sapphire",
-  // Off by default so native terminal text selection / copy-paste keeps working.
-  // Turn on (config set mouse true) to enable wheel-scroll of the note preview.
-  mouse: false,
+  mouse: true,
   recentWorkspaces: [],
 };
 

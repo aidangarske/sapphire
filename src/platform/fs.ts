@@ -152,25 +152,20 @@ export function createNote(dir: string, title: string): string {
 
 const WELCOME =
   "# Welcome to Sapphire\n\nType Markdown and it renders **inline** as you go.\n\n- [ ] Try a checkbox\n- [x] This one is done\n\n> A quote, and `inline code`.\n";
-const SEED_BOARD =
-  "## Todo\n\n- [ ] First task #sapphire\n\n## In Progress\n\n## Blocked\n\n## Done\n\n## Want To Do\n";
-
 // Create the workspace scaffold, refusing $HOME or a filesystem root, then set
-// it as the active root. Seeds Welcome.md + board.md on first init.
+// it as the active root. Seeds Welcome.md on first init.
 export function ensureWorkspace(dir: string): string {
   fs.mkdirSync(dir, { recursive: true });
   const canon = fs.realpathSync(dir);
   if (dirname(canon) === canon || canon === fs.realpathSync(homedir())) {
     throw new WorkspaceError("bad-workspace", "refusing to use that folder as a workspace");
   }
-  for (const sub of ["notes", "tasks", "config"]) {
+  for (const sub of ["notes", "config"]) {
     fs.mkdirSync(join(canon, sub), { recursive: true });
   }
   root = canon;
   const welcome = join(canon, "notes", "Welcome.md");
   if (!fs.existsSync(welcome)) fs.writeFileSync(welcome, WELCOME);
-  const board = join(canon, "tasks", "board.md");
-  if (!fs.existsSync(board)) fs.writeFileSync(board, SEED_BOARD);
   return canon;
 }
 
@@ -192,7 +187,8 @@ export function writeText(path: string, contents: string): void {
 export function isWorkspace(dir: string): boolean {
   try {
     if (fs.existsSync(join(dir, "config", "notes-index.json"))) return true;
-    return fs.existsSync(join(dir, "notes")) && fs.existsSync(join(dir, "tasks"));
+    return fs.existsSync(join(dir, "notes")) &&
+      (fs.existsSync(join(dir, "config")) || fs.existsSync(join(dir, "tasks")));
   } catch {
     return false;
   }

@@ -1,157 +1,54 @@
 # Sapphire
 
-A fast, lightweight terminal workspace: Markdown **notes**, a **task board**, and your **GitHub PRs** — all in one keyboard-driven TUI that runs anywhere (macOS, Linux, Raspberry Pi).
+Your pull requests, CI, coding sessions, and Markdown notes in one terminal. Use the mouse or the keyboard.
 
-Type `sapphire` to open the interactive UI, or use the same actions as plain
-subcommands for scripts and CI. Every note and task is a plain `.md` file on your
-disk — no account, no database, no lock-in.
-
-```
- ◈ Sapphire   1 Notes   2 Board   3 PRs                      Sapphire · ~/notes
-```
-
-## Install
-
-One command on macOS or Linux (including Raspberry Pi), then run `sapphire`:
+## Install on Linux or macOS
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/aidangarske/sapphire/main/install.sh | bash
 ```
 
-The installer detects your platform, grabs the matching self-contained binary
-from the [releases page](../../releases), and installs it to `/usr/local/bin`
-(falling back to `~/.local/bin` when that isn't writable). If no release binary
-exists for your platform it builds one from source instead, installing
-[Bun](https://bun.sh) first if you don't have it.
+On Linux the installer puts a standalone binary in `~/.local/bin`. If your shell can’t find it, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to your shell profile. Linux builds cover x86-64 and 64-bit ARM on glibc distributions such as Ubuntu, Debian, and Fedora.
 
-| Platform | Binary |
-| --- | --- |
-| macOS (Apple Silicon) | `sapphire-macos-arm64` |
-| macOS (Intel) | `sapphire-macos-x64` |
-| Linux (x86_64) | `sapphire-linux-x64` |
-| Linux / Raspberry Pi (64-bit ARM) | `sapphire-linux-arm64` |
-| Windows (x86_64) | `sapphire-windows-x64.exe` (manual, see below) |
-
-Options — pass them after `bash -s --`, or run `./install.sh` from a clone:
+Install the GitHub CLI and sign in with your own account to see your PRs. Then open Sapphire.
 
 ```sh
-curl -fsSL .../install.sh | bash -s -- --dir ~/bin        # install elsewhere
-curl -fsSL .../install.sh | bash -s -- --from-source      # always build locally
-curl -fsSL .../install.sh | bash -s -- --version v0.2.0   # pin a release
-```
-
-### Updating
-
-Sapphire updates itself in place — it replaces whichever binary you're running,
-wherever you installed it:
-
-```sh
-sapphire update            # upgrade to the newest release
-sapphire update --main     # track the latest main commit (builds from source)
-sapphire update --check    # just say whether an update is available
-sapphire update --force    # reinstall even if already current
-```
-
-`--main` is the "live on master" path: it fetches the newest commit and rebuilds,
-so you can run ahead of the release cadence. `sapphire --version` reports which
-channel and commit you're on, and `sapphire update --check --json` is scriptable
-for cron. Building from source needs Bun; the installer sets it up if missing.
-
-Uninstall with `rm $(command -v sapphire)`.
-
-<details>
-<summary>Manual install</summary>
-
-Download the binary for your platform from the [releases page](../../releases):
-
-```sh
-BIN=sapphire-linux-x64                   # pick your platform's file from the table
-chmod +x "$BIN"
-xattr -dr com.apple.quarantine "$BIN"    # macOS only, the binary is unsigned
-sudo mv "$BIN" /usr/local/bin/sapphire
+gh auth login
 sapphire
 ```
 
-On Windows, put `sapphire-windows-x64.exe` somewhere on your `PATH`.
+Run `sapphire update` to upgrade. You can also [download a binary](https://github.com/aidangarske/sapphire/releases/latest) or [get the GitHub CLI](https://cli.github.com/).
 
-Or build it yourself with [Bun](https://bun.sh) on any platform:
+## Around the app
 
-```sh
-git clone https://github.com/aidangarske/sapphire.git && cd sapphire
-bun install
-bun run build        # -> dist/sapphire (or: bun run src/index.ts)
-```
+| Tab | What you can do |
+| --- | --- |
+| **1 · PRs** | See open PRs grouped by repo. Click **Refresh** in the footer or press `r`. Select a PR and press `w` to watch it. |
+| **2 · Watcher** | See which jobs failed, the diagnosis, and what happened after a retry. Press `i` on the PRs tab for a report or `c` to copy review feedback. |
+| **3 · Top** | Open a live Claude session to see what it’s doing and which PRs belong to it. |
+| **4 · Notes** | Edit local Markdown notes and read your daily GitHub activity. |
 
-</details>
+Press `?` for shortcuts and `q` to quit.
 
-Optional: install the [GitHub CLI](https://cli.github.com) and run `gh auth login`
-for the PR features. Notes open in your `$EDITOR` (defaults to `vim`).
+## Pick a watcher backend
 
-## Use it
-
-Run `sapphire` with no arguments for the interactive UI:
-
-- **Notes** — a list of notes with a live Markdown preview. `j`/`k` switch notes,
-  the wheel or `↑`/`↓` scroll the open note, `e` edits it in `$EDITOR`. Drag to
-  select + copy works normally.
-- **Board** — a kanban board backed by `tasks/board.md`. `↑`/`↓` pick a card,
-  `<`/`>` move it between columns, `space` completes it, `Enter` shows details.
-- **PRs** — your GitHub PRs grouped by category with CI status. `Enter` opens one
-  in the browser, `t` files it as a task. PRs you authored or that request your
-  review are auto-added to Todo.
-
-Press `u` to apply a staged nightly log to Daily Notes, `?` for the full keymap,
-`:` for the command palette, or `q` to quit. Applying a log is idempotent: it
-fills an existing day without duplicating its links or replacing manual notes.
-
-## Scripting
-
-Everything is also a subcommand. Add `--json` for machine-readable output and
-`-w <path>` to target a workspace:
+The watcher needs Python 3.9+ and a signed-in Codex CLI or Claude Code. Codex is the default. Click the backend name in **Watcher**, press `b`, or pick one in your shell:
 
 ```sh
-sapphire note new "Release checklist"   # create a note, print its path
-sapphire board                          # print the active board
-sapphire board add Todo "Ship it #release"
-sapphire board done 3                   # complete task #3
-sapphire pr --json                      # your PRs as JSON
-sapphire pr sync                        # file authored/review PRs into Todo
-sapphire log today                      # append today's activity to the daily note
-sapphire log import                     # apply /tmp/daily-log-YYYY-MM-DD.md files
-sapphire watch                          # resident: PR->Todo sync + nightly clear
-sapphire update --check --json          # is a newer build available?
+sapphire watcher backend claude
+sapphire watcher backend codex
 ```
 
-`sapphire watch` (or `sapphire watch --once` from cron/launchd/systemd) keeps the
-board's Todo column synced with your PRs and clears the Done column nightly, even
-when the UI isn't open. Run `sapphire --help` for the full command list.
+Only PRs you select with `w` are monitored. The watcher groups related failures, diagnoses them with the selected backend, and applies your retry limit. Green PRs leave the watchlist. Press `l` to change the limit, or set it to zero for reports only. Jenkins retests are manual.
 
-## Workspace
+For a script or an SSH session, try `sapphire watcher status --json`, `sapphire pr --json`, or `sapphire note ls`. [Watcher setup](docs/watcher.md) covers headless use and optional Jenkins access.
 
-A workspace is just a folder:
-
-```
-notes/    # each note is a .md file
-tasks/    # board.md (+ extra boards), kanban stored as `- [ ]` markdown
-config/   # index + per-workspace state (JSON)
-```
-
-Sapphire finds it via `-w <path>`, `$SAPPHIRE_WORKSPACE`, the current directory
-(walking up), or your saved default (`sapphire workspace use <path>`).
-
-## Develop
+## From source
 
 ```sh
-bun install
-bun run src/index.ts        # run from source
-bun test src/core src/tui   # unit + render/input tests
-bun run typecheck
-bun run build               # compile a standalone binary
+bun install --frozen-lockfile
+bun run build
+./dist/sapphire
 ```
 
-Built with [Bun](https://bun.sh) + [Ink](https://github.com/vadimdemedes/ink).
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the architecture.
-
-## License
-
-MIT, Aidan Garske. See [LICENSE](LICENSE).
+MIT licensed. [Contributing](CONTRIBUTING.md) · [License](LICENSE)

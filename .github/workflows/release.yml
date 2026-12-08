@@ -20,6 +20,11 @@ jobs:
         run: bash scripts/build-binaries.sh
         env:
           SAPPHIRE_CHANNEL: release
+      - name: Smoke-test the Linux release
+        run: |
+          dist/sapphire-linux-x64 --version
+          dist/sapphire-linux-x64 watcher backend claude
+          dist/sapphire-linux-x64 watcher status --json | jq -e '.backend == "claude"'
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:

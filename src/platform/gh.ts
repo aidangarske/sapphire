@@ -1,5 +1,16 @@
-import { PR_QUERY, searchQueries, parsePrGraph } from "../core/github/query.ts";
-import type { Pr, Account } from "../core/github/types.ts";
+import {
+  ACTIVITY_QUERY,
+  PR_QUERY,
+  PANEL_QUERY,
+  parsePanelGraph,
+  linkedPrQuery,
+  parseLinkedGraph,
+  activitySearchQuery,
+  parseActivityGraph,
+  searchQueries,
+  parsePrGraph,
+} from "../core/github/query.ts";
+import type { Pr, Account, GithubActivity } from "../core/github/types.ts";
 
 export type GhStatus = "ok" | "not-authed" | "gh-missing";
 
@@ -45,11 +56,16 @@ async function tryRun(bin: string, args: string[]): Promise<RunResult | "not-fou
 
 // Try each candidate binary; ENOENT -> next; exhausted -> gh-missing. Auth
 // failures in stderr map to not-authed so callers can prompt `gh auth login`.
-async function runGh(args: string[]): Promise<string> {
+async function runGh(args: string[], allowPartialGraph = false): Promise<string> {
   for (const bin of GH_CANDIDATES) {
     const res = await tryRun(bin, args);
     if (res === "not-found") continue;
     if (res.ok) return res.stdout;
+    // A deleted or inaccessible linked repository can fail one GraphQL alias
+    // while GitHub still returns complete results for the other PRs.
+    if (allowPartialGraph && res.stdout) {
+      try { if (JSON.parse(res.stdout)?.data) return res.stdout; } catch { /* map the CLI error below */ }
+    }
     const err = res.stderr.toLowerCase();
     if (
       err.includes("not logged into") ||
@@ -103,6 +119,20 @@ export async function pullRequests(): Promise<Pr[]> {
   return parsePrGraph(JSON.parse(out));
 }
 
+export async function dailyActivity(date: string): Promise<GithubActivity[]> {
+  const login = (await runGh(["api", "user", "--jq", ".login"])).trim();
+  if (!login) throw new GhError("not-authed");
+  const out = await runGh([
+    "api",
+    "graphql",
+    "-f",
+    `query=${ACTIVITY_QUERY}`,
+    "-f",
+    `q=${activitySearchQuery(login, date)}`,
+  ]);
+  return parseActivityGraph(JSON.parse(out), login, date);
+}
+
 export async function merged(urls: string[]): Promise<string[]> {
   const out: string[] = [];
   for (const url of urls) {
@@ -114,4 +144,25 @@ export async function merged(urls: string[]): Promise<string[]> {
     }
   }
   return out;
+}
+
+export async function panelPullRequests(): Promise<Pr[]> {
+  const login = (await runGh(["api", "user", "--jq", ".login"])).trim();
+  if (!login) throw new GhError("not-authed");
+  const { b, c } = searchQueries(login);
+  const out = await runGh(["api", "graphql", "--paginate", "--slurp", "-f", `query=${PANEL_QUERY}`,
+    "-f", `b=${b}`, "-f", `c=${c}`]);
+  return parsePanelGraph(JSON.parse(out));
+}
+
+export async function sessionPullRequests(keys: string[]): Promise<Pr[]> {
+  const prs: Pr[] = [];
+  for (let i = 0; i < keys.length; i += 40) {
+    const query = linkedPrQuery(keys.slice(i, i + 40));
+    if (query) {
+      const output = await runGh(["api", "graphql", "-f", `query=${query}`], true);
+      prs.push(...parseLinkedGraph(JSON.parse(output)));
+    }
+  }
+  return prs;
 }

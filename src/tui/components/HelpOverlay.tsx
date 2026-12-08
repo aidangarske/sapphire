@@ -1,36 +1,34 @@
+import { useState } from "react";
+import { wrapSegments } from "../editor.ts";
+import { Button, MouseBox, useBindings } from "../mouse.tsx";
 import { Box, Text } from "ink";
 import { useTheme } from "../useTheme.tsx";
 
+import { TABS } from "./TabBar.tsx";
+
 const SECTIONS: [string, string[]][] = [
-  ["Global", ["1/2/3  switch Notes / Board / PRs", "Tab    cycle views", "u      update Daily Notes", "t      cycle theme", "?      this help", "q      quit"]],
-  ["Notes", ["j / k      switch note", "↑↓ / wheel  scroll preview", "Space/Ctrl+D page down · b/Ctrl+U up", "g / G      top / bottom", "e or ⏎     edit in Sapphire", "E          edit in $EDITOR", "n new · r rename · d delete", "/          search (name + text)"]],
+  ["Mouse", ["Click a tab, filter or footer action", "Click selects a PR or note", "Double-click opens it", "Wheel scrolls the list under the pointer", "Use ‹ / › to go back and forward"]],
+  ["Global", [TABS.map(t => `${t.key} ${t.label}`).join(" · "), "Tab    cycle views", "u      update Daily Notes", "t      cycle theme", "?      this help", "q      quit"]],
+  ["Notes", ["j / k      switch note", "e or ⏎     edit (Daily Notes opens externally)", "Cmd-click  Daily Notes path opens in Zed", "E          edit in $EDITOR", "n new · r rename · d delete", "/          search (name + text)"]],
   ["Editor", ["type to edit · ↑↓←→ move", "Ctrl+S     save", "Esc        save & close", "Ctrl+Q     discard changes", "Ctrl+A/E   line start / end", "Ctrl+W     delete word"]],
-  ["Board", ["←→ / h l   switch column", "↑↓ / j k   pick card", "< > or , .  move card to prev/next column", "d          mark done", "d d        delete (press d twice)", "Enter      task details · n add", "o          open PR in browser", "r          refresh (pull new PRs)", "[ ]        switch board"]],
-  ["PRs", ["grouped by repo", "↑↓ move · ←→ category", "a/s/d/f/g  created · attention · review · assigned · ready", "⏎          open in browser", "n          task from selected PR", "N          task for every PR in repo", "r          refresh"]],
+  ["Top", ["↑↓ choose a live Claude session", "→ / Enter  session overview", "→ / Enter  open selected PR", "← / Esc  back · r refresh"]],
+  ["PRs", ["↑↓ select · ←→ filter by category", "a/s/d/f/g  created · attention · review · assigned · ready", "Enter opens PR in browser", "w watch/unwatch selected PR · l retry limit", "i CI report · c copy reviewer feedback", "v open Watcher tab · r refresh", "← / Esc  return to session after a jump"]],
+  ["Watcher", ["b switch Codex / Claude", "↑↓ select a PR for its CI summary", "Enter full report · a watchlist/activity", "w remove PR · p pause/resume · l retry limit", "Esc PRs · r refresh"]],
 ];
 
-export function HelpOverlay() {
+export function HelpOverlay({onClose, height = 30, width = 100}: {onClose?: () => void; height?: number; width?: number} = {}) {
   const c = useTheme();
-  return (
-    <Box flexDirection="column" borderStyle="round" borderColor={c.accent} paddingX={2} paddingY={1}>
-      <Text color={c.accent} bold>
-        Sapphire — keybindings
-      </Text>
-      <Box marginTop={1} flexDirection="row" flexWrap="wrap">
-        {SECTIONS.map(([title, rows]) => (
-          <Box key={title} flexDirection="column" width={40} marginRight={2} marginBottom={1}>
-            <Text color={c.accentHi} bold>
-              {title}
-            </Text>
-            {rows.map((r, i) => (
-              <Text key={i} color={c.text}>
-                {r}
-              </Text>
-            ))}
-          </Box>
-        ))}
-      </Box>
-      <Text color={c.muted}>press ? or Esc to close</Text>
-    </Box>
-  );
+  const [offset, setOffset] = useState(0);
+  const sections = SECTIONS.flatMap(([label, entries]) => [label, ...entries.map(e => "  " + e), ""]);
+  const wrapped = wrapSegments(sections, Math.max(10, width - 6));
+  const room = Math.max(1, height - 4);
+  const max = Math.max(0, wrapped.length - room), start = Math.min(offset, max);
+  const scroll = (n: number) => setOffset(o => Math.min(max, Math.max(0, o + n)));
+  useBindings((_, k) => { if (k.downArrow) scroll(1); else if (k.upArrow) scroll(-1); });
+  return <MouseBox onScroll={scroll} flexDirection="column" width={width} height={height} borderStyle="round" borderColor={c.accent} paddingX={1}>
+    <Text color={c.accent} bold>Sapphire — keybindings and mouse</Text>
+    {wrapped.slice(start, start + room).map(({row,start:s,end},i) => <Text key={i} wrap="truncate">{sections[row].slice(s,end) || " "}</Text>)}
+    <Box><Button onClick={() => scroll(-room)}> [Up] </Button><Button onClick={() => scroll(room)}> [Down] </Button>
+      <Button onClick={onClose} color={c.muted}> [Close help] </Button></Box>
+  </MouseBox>;
 }

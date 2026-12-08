@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {"type": "string", "enum": ["pr-ci-watcher/v1"]},
+    "request_id": {"type": "string"},
+    "classification": {"type": "string", "enum": ["regression", "infrastructure", "flake", "upstream", "uncertain"]},
+    "report": {"type": "string"}
+  },
+  "required": ["protocol", "request_id", "classification", "report"]
+}
