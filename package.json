@@ -10,7 +10,9 @@
   },
   "files": [
     "bin",
-    "src"
+    "src",
+    "watcher/scripts/*.py",
+    "watcher/skills"
   ],
   "scripts": {
     "dev": "bun run src/index.ts",
