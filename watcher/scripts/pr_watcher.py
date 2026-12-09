@@ -210,6 +210,13 @@ def db_open(readonly=False):
             PRIMARY KEY(build,generation));
         CREATE TABLE IF NOT EXISTS jenkins_diagnoses (pr TEXT, sha TEXT, job TEXT, build TEXT, generation TEXT,
             checked REAL, state TEXT, name TEXT, signature TEXT, recovered INTEGER DEFAULT 0, PRIMARY KEY(pr,sha,job));
+        CREATE TABLE IF NOT EXISTS worker_runs (
+            id TEXT PRIMARY KEY, pr TEXT NOT NULL, sha TEXT NOT NULL, job TEXT NOT NULL, backend TEXT NOT NULL,
+            model TEXT NOT NULL, started REAL NOT NULL, finished REAL, state TEXT NOT NULL,
+            evidence TEXT NOT NULL, verdict TEXT DEFAULT '', reply TEXT DEFAULT '');
+        CREATE INDEX IF NOT EXISTS worker_runs_started ON worker_runs(started);
+        CREATE TABLE IF NOT EXISTS investigation (
+            pr TEXT PRIMARY KEY, sha TEXT NOT NULL, token TEXT NOT NULL, phase TEXT NOT NULL, updated REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS assessments (evidence TEXT PRIMARY KEY, verdict TEXT, reason TEXT);
         CREATE TABLE IF NOT EXISTS retries (pr TEXT, sha TEXT, check_key TEXT, signature TEXT,
             job TEXT, PRIMARY KEY(pr,sha,job));
@@ -394,10 +401,9 @@ def diagnostics(lines, hints=()):
     return found, hashlib.sha256(normalized.encode()).hexdigest(), diagnostic
 
 
-def analyze(facts, db, key, token, backend):
+def analyze(facts, db, key, token, backend, request_id):
     schema_path = SKILL_DIR / "response.schema.json"
     schema = json.loads(schema_path.read_text())
-    request_id = os.urandom(8).hex()
     request = {"protocol": PROTOCOL, "request_id": request_id, "evidence": facts}
     prompt = (SKILL_DIR / "classify.md").read_text() + "\n" + json.dumps(request)
     with tempfile.TemporaryDirectory(prefix="sapphire-ci-") as directory:
@@ -420,6 +426,7 @@ def analyze(facts, db, key, token, backend):
                     return None
                 worker = subprocess.Popen(args, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE if backend == "claude" else subprocess.DEVNULL,
                                           stderr=subprocess.PIPE, text=True, errors="replace")
+                db.execute("UPDATE worker_runs SET state='running',started=? WHERE id=?", (time.time(), request_id))
             try:
                 stdout, stderr = worker.communicate(prompt, timeout=90)
             except subprocess.TimeoutExpired:
@@ -553,6 +560,7 @@ def follow_retries(db, key, pr):
 
 
 def retry(db, key, pr, job, wr, identity, signature):
+    progress(db, key, pr, "Checking retry eligibility against the current job and commit")
     repo = pr["repo"]
     if not active(db, key, pr["token"]):
         return "watch stopped"
@@ -606,7 +614,34 @@ def retry(db, key, pr, job, wr, identity, signature):
         return "requested job rerun %d/%d" % (len(previous) + 1, cap)
 
 
-def assess(db, key, pr, facts, budget):
+def progress(db, key, pr, phase):
+    db.execute("INSERT OR REPLACE INTO investigation VALUES (?,?,?,?,?)",
+               (key, pr["sha"], pr["token"], phase, time.time()))
+
+
+def has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def recent_workers(db, key=None):
+    if not has_table(db, "worker_runs"):
+        return []
+    where, params = (" WHERE pr=?", (key,)) if key else ("", ())
+    where = (where + " AND " if where else " WHERE ") + "started >= ?"
+    rows = db.execute("SELECT * FROM worker_runs" + where + " ORDER BY started DESC LIMIT 80",
+                      (*params, time.time() - 30 * 86400))
+    runs = []
+    for row in rows:
+        item = dict(row)
+        item["evidence"] = json.loads(item["evidence"])
+        if item["state"] in ("starting", "running") and time.time() - item["started"] > 100:
+            item["state"] = "interrupted"
+            item["reply"] = "Worker exceeded its 90-second response window without saving a result."
+        runs.append(item)
+    return runs
+
+
+def assess(db, key, pr, facts, budget, job="CI check"):
     cache_facts = {k: v for k, v in facts.items() if k != "group_size"}
     backend = setting(db, "backend", "codex")
     fact_key = json.dumps([PROTOCOL, MODELS[backend], cache_facts], sort_keys=True)
@@ -617,7 +652,22 @@ def assess(db, key, pr, facts, budget):
         if budget[0] <= 0 or not active(db, key, pr["token"]):
             return None
         budget[0] -= 1
-        answer = analyze(facts, db, key, pr["token"], backend)
+        request_id = os.urandom(8).hex()
+        db.execute("INSERT INTO worker_runs(id,pr,sha,job,backend,model,started,state,evidence) "
+                   "VALUES(?,?,?,?,?,?,?,'starting',?)", (request_id, key, pr["sha"], clean(job)[:180],
+                   backend, MODELS[backend], time.time(), json.dumps(facts, sort_keys=True)))
+        db.execute("DELETE FROM worker_runs WHERE started < ?", (time.time() - 30 * 86400,))
+        try:
+            answer = analyze(facts, db, key, pr["token"], backend, request_id)
+        except Exception as exc:
+            # Preserve the outcome without storing provider stderr, logs, or credentials.
+            error = "Worker timed out after 90 seconds." if isinstance(exc, subprocess.TimeoutExpired) else (
+                "Worker returned an invalid response." if isinstance(exc, ValueError) else "Worker failed to complete the request.")
+            db.execute("UPDATE worker_runs SET finished=?,state='error',reply=? WHERE id=?", (time.time(), error, request_id))
+            raise
+        db.execute("UPDATE worker_runs SET finished=?,state=?,verdict=?,reply=? WHERE id=?", (time.time(),
+                   "completed" if answer else "cancelled", answer[0] if answer else "",
+                   jenkins.excerpt(answer[1]) if answer else "PR monitoring stopped before dispatch.", request_id))
         if answer is None:
             return None
         verdict, reason = answer
@@ -641,8 +691,10 @@ def job_report(db, key, pr, peers, check, budget, signals=None, details=None, gr
                      if a.get("annotation_level") == "failure")
     labels, signature, excerpt = signals or log_evidence(repo, jid, hints)
     if wr["status"] != "completed" and not signature:
+        progress(db, key, pr, "Waiting for the workflow to finish and publish diagnostics")
         return None
     step = next((s["name"] for s in job.get("steps", []) if s["conclusion"] in BAD), "")
+    progress(db, key, pr, "Comparing this failure with other commits and previous retries")
     shared = related(repo, pr, peers, wr["workflow_id"], job["name"], signature)
     flaky = bool(signature) and not shared and recovered_before(repo, wr["workflow_id"], job["name"], signature)
     # A wrapping make error also appears after a failed fetch or a lost runner.
@@ -655,7 +707,7 @@ def job_report(db, key, pr, peers, check, budget, signals=None, details=None, gr
         facts["diagnostic_signature"] = signature
     if group_size > 1:
         facts["group_size"] = group_size
-    answer = assess(db, key, pr, facts, budget)
+    answer = assess(db, key, pr, facts, budget, job["name"])
     if answer is None:
         return None
     verdict, reason = answer
@@ -670,6 +722,7 @@ def job_report(db, key, pr, peers, check, budget, signals=None, details=None, gr
     eligible = bool(not shared and signature and (infra or (verdict == "flake" and flaky)))
     if eligible:
         if wr["status"] != "completed":
+            progress(db, key, pr, "Waiting for the workflow to finish before requesting a retry")
             return None
         action = retry(db, key, pr, job, wr, str(wr["workflow_id"]) + "/" + job["name"], signature)
     elif verdict in ("flake", "infrastructure"):
@@ -687,10 +740,10 @@ JENKINS_RETEST = "Manual Jenkins retest: Jenkins retest this please"
 
 
 def jenkins_log(url):
-    # Only request this known CI host and build path. No credentials or redirects.
-    result = subprocess.run(["curl", "--disable", "--silent", "--proto", "=https", "--max-time", "8",
+    url, _ = jenkins.resource(jenkins.canonical_build(url), "console")
+    result = subprocess.run(["curl", "--disable", "--request", "GET", "--globoff", "--max-redirs", "0", "--silent", "--proto", "=https", "--max-time", "8",
         "--max-filesize", "196608", "--range", "-196608", "--write-out", "\n%{http_code}",
-        url.rstrip("/") + "/consoleText"], capture_output=True, timeout=12)
+        "--", url], capture_output=True, timeout=12)
     body, _, code = result.stdout.rpartition(b"\n")
     if code in (b"401", b"403"):
         return [], "Jenkins log requires sign-in (HTTP %s)" % code.decode()
@@ -707,6 +760,8 @@ def jenkins_session(db):
 
 
 def start_jenkins_login(db):
+    if jenkins.BROWSER.is_file() and not jenkins.credential_file().is_file() and not jenkins.READER.is_file():
+        raise RuntimeError("Install the Mac read-only Jenkins helper with watcher/macos/build-reader.sh.")
     if not jenkins.BROWSER.is_file() or jenkins.credential_file().is_file():
         finish_jenkins_login(db)
         if jenkins_session(db) != "connected":
@@ -794,6 +849,7 @@ def external_failure(db, key, pr, peers, identity, name, url, hints, budget):
         return
     is_jenkins = bool(build)
     if generation:
+        progress(db, key, pr, "Reading the failed Jenkins build")
         signed = read_jenkins_build(db, url.rstrip("/") + "/", generation)
     if signed and signed["state"] == "ok":
         lines = [record[0] for record in signed["evidence"]]
@@ -835,7 +891,7 @@ def external_failure(db, key, pr, peers, identity, name, url, hints, budget):
     if signed:
         facts.update(evidence_source="authenticated Jenkins build " + signed["state"],
                      previously_passed_on_retry=recovered, diagnostic_signature=sig)
-    answer = assess(db, key, pr, facts, budget)
+    answer = assess(db, key, pr, facts, budget, name)
     if answer is None:
         return
     verdict, reason = answer
@@ -1075,6 +1131,7 @@ def diagnose_actions(db, key, pr, peers, jobs, budget):
     unresolved = [j for j in jobs if j["id"] not in saved]
     if not unresolved or min(budget) <= 0:
         return
+    progress(db, key, pr, "Reading workflow logs and grouping related failures")
     groups, evidence = failure_groups(pr, unresolved)
     for members in groups:
         if min(budget) <= 0 or not active(db, key, pr["token"]):
@@ -1129,6 +1186,7 @@ def diagnose_actions(db, key, pr, peers, jobs, budget):
 
 
 def check_failures(db, key, pr, peers, budget):
+    progress(db, key, pr, "Reading failing checks and gathering CI evidence")
     jobs, _ = inventory_for_head(db, key, pr)
     if not jobs:
         return
@@ -1513,6 +1571,8 @@ def tick(db):
                     continue
                 try:
                     check_failures(db, key, prs[key], prs.values(), budget)
+                    db.execute("UPDATE investigation SET phase=?,updated=? WHERE pr=? AND sha=? AND phase NOT LIKE 'Waiting%'",
+                               ("Waiting for the next check of unresolved jobs", time.time(), key, prs[key]["sha"]))
                 except (KeyError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
                     errors.append("%s CI: %s" % (key, exc))
                     db.execute("UPDATE watchlist SET error=? WHERE pr=? AND token=?",
@@ -1783,7 +1843,17 @@ def app_status(db):
             "WHERE n.id>w.cursor OR (w.pr IS NULL AND n.message LIKE 'Watch finished · %') "
             "ORDER BY n.id DESC LIMIT 100")]
         activity_findings(db, events)
-    return {"jenkins_connection": jenkins_session(db), "protocol": PROTOCOL, "backend": setting(db, "backend", "codex"), "model": MODELS[setting(db, "backend", "codex")], "scope": "selected",
+    workers = recent_workers(db)
+    if prs and has_table(db, "investigation"):
+        stages = {r["pr"]: r for r in db.execute(
+            "SELECT i.* FROM investigation i JOIN watchlist w ON i.pr=w.pr AND i.token=w.token")}
+        for pr in prs:
+            stage = stages.get(pr["pr"])
+            if stage and stage["sha"] == pr["sha"]:
+                pr["progress"] = {"phase": stage["phase"], "updated": stage["updated"]}
+            pr["retry_after"] = max(float(setting(db, "resume", "0")),
+                                    float(setting(db, "defer/%s/%s" % (pr["pr"], pr["sha"]), "0")))
+    return {"worker_runs": workers, "jenkins_connection": jenkins_session(db), "protocol": PROTOCOL, "backend": setting(db, "backend", "codex"), "model": MODELS[setting(db, "backend", "codex")], "scope": "selected",
             "enabled": bool(prs) and setting(db, "enabled") == "1", "retry_limit": int(setting(db, "limit", "1")),
             "last_poll": int(setting(db, "last_poll", "0")) or None, "error": (setting(db, "error") or None) if prs else None,
             "sample_error": setting(db, "sample_error") if prs else "",
@@ -1869,6 +1939,9 @@ def main():
         sub.add_parser(name)
     for name in ("watch", "unwatch"):
         sub.add_parser(name).add_argument("pr")
+    sessions = sub.add_parser("sessions", help="inspect recent CI worker requests and replies")
+    sessions.add_argument("pr", nargs="?", help="limit to owner/repo#123")
+    sessions.add_argument("--json", action="store_true")
     status_parser = sub.add_parser("status")
     status_parser.add_argument("--json", action="store_true")
     inbox_parser = sub.add_parser("inbox", help="read saved watcher events as JSON")
@@ -1887,8 +1960,21 @@ def main():
     opt = parser.parse_args()
     if opt.command == "feedback":
         return feedback(opt.pr, opt.copy, opt.author, opt.latest)
-    readonly = opt.command in ("report", "status", "summary", "inbox") or (opt.command == "backend" and not opt.name)
+    readonly = opt.command in ("report", "status", "summary", "inbox", "sessions") or (opt.command == "backend" and not opt.name)
     with contextlib.closing(db_open(readonly=readonly)) as db:
+        if opt.command == "sessions":
+            key = "%s#%d" % parse_pr(opt.pr.lower()) if opt.pr else None
+            runs = recent_workers(db, key)
+            if opt.json:
+                return print(json.dumps(runs))
+            for w in runs:
+                print("%s  %s  %s  %s  %s  %s" % (w["id"], w["pr"], w["sha"][:8], w["backend"], w["state"], w["job"]))
+                print("Evidence:", json.dumps(w["evidence"], ensure_ascii=True))
+                if w["reply"]:
+                    print(w["verdict"], w["reply"])
+            if not runs:
+                print("No recorded worker sessions yet.")
+            return
         if opt.command == "serve":
             return serve(db)
         if opt.command == "backend":

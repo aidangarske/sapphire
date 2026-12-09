@@ -4,6 +4,7 @@ import { Box, Text } from "ink";
 import { useListWindow } from "../useListWindow.ts";
 import { wrapSegments } from "../editor.ts";
 import type { CiFinding, Notice, RetryRun, WatchedPr, Watcher } from "../../services/top.ts";
+import { workerTiming, useWorkerClock } from "./WorkerSessions.tsx";
 import { useTheme } from "../useTheme.tsx";
 
 export function stamp(ts: number) {
@@ -58,6 +59,25 @@ function heldReason(findings: CiFinding[]) {
   return "";
 }
 
+export function investigation(p: WatchedPr, snapshot: Watcher) {
+  if (!["FAILURE", "ERROR"].includes(p.ci)) return "";
+  const now = Date.now() / 1000;
+  if (!snapshot.enabled) return "Investigation paused";
+  const current = snapshot.worker_runs?.find(w => w.pr === p.pr && w.sha === p.sha);
+  if (current?.state === "starting") return `Starting ${current.backend} for ${current.job}`;
+  if (current?.state === "running") return `${current.backend} · ${current.job} · ${workerTiming(current, now)}`;
+  if (p.retry_after && p.retry_after > now) return `Investigation delayed · eligible again at ${new Date(p.retry_after * 1000).toLocaleTimeString()}`;
+  if (p.error) return "Investigation error · " + safe(p.error);
+  const diagnosed = (p.findings ?? []).reduce((n, f) => n + f.count, 0);
+  if (p.failed_checks && p.failing_jobs?.length === p.failed_checks && diagnosed >= p.failed_checks) return "Retry decision recorded";
+  const stage = p.progress;
+  if (current?.state === "interrupted" && (!stage || stage.updated <= current.started))
+    return `Investigation interrupted · ${current.backend} did not save a decision`;
+  if (stage && now - stage.updated > 180) return `Last investigation step · ${stage.phase} · ${new Date(stage.updated * 1000).toLocaleTimeString()}`;
+  if (stage) return `${stage.phase} · last update ${new Date(stage.updated * 1000).toLocaleTimeString()}`;
+  return "Queued for investigation · waiting for the watcher";
+}
+
 export function diagnosis(p: WatchedPr, snapshot: Watcher) {
   const findings = p.findings ?? [];
   const descriptions = findings.map(describeFinding);
@@ -91,7 +111,7 @@ export function diagnosis(p: WatchedPr, snapshot: Watcher) {
   else if (p.ci === "NEUTRAL") headline = "All reported checks were skipped or neutral.";
   else if (p.ci === "NO CHECKS") headline = "No checks reported on this commit.";
   else if (!findings.length) headline = p.error ? "Watcher could not finish checking this PR." :
-    failed ? "CI failed. Diagnosing completed workflows." : "Awaiting CI results.";
+    failed ? "CI failed." : "Awaiting CI results.";
   if (failed && p.observed_failure) headline = "Observed failing check · " + safe(p.observed_failure) + (headline ? "\n" + headline : "");
   return { headline, descriptions, retry, checkCounts, priorTitle, priorDetails, priorPreview };
 }
@@ -131,9 +151,10 @@ export function WatchStation({ snapshot, onConnect, refreshing, height, width, i
   const events = useMemo(() => activityRows(activity), [activity]);
   const ei = Math.max(0, events.findIndex((row) => row.entries.some((e) => e.id === eventId)));
   const pr = sorted[index], entry = events[ei], event = entry?.event;
+  useWorkerClock(active && !hidden && !!snapshot.worker_runs?.some(w => w.state === "running"));
   const summary = pr && diagnosis(pr, snapshot);
   const firstFinding = summary?.descriptions[0];
-  const primary = summary && [summary.headline, firstFinding && (pr && ["PENDING", "SUCCESS", "EXPECTED", "CANCELLED", "NEUTRAL"].includes(pr.ci) ? "Earlier on this commit · " : "") + firstFinding]
+  const primary = summary && [pr && investigation(pr, snapshot), summary.headline, firstFinding && (pr && ["PENDING", "SUCCESS", "EXPECTED", "CANCELLED", "NEUTRAL"].includes(pr.ci) ? "Earlier on this commit · " : "") + firstFinding]
     .filter(Boolean).join("\n");
   const paragraphs = primary?.split("\n") ?? [];
   const diagnosisLines = wrapSegments(paragraphs, Math.max(10, width - 5))

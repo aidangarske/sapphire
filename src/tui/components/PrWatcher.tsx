@@ -8,7 +8,8 @@ import { usePoll } from "../usePoll.ts";
 import { useTheme } from "../useTheme.tsx";
 import { openUrl } from "../../platform/opener.ts";
 import { Prompt } from "./Prompt.tsx";
-import { diagnosis, safe, stamp, WatchStation } from "./WatchStation.tsx";
+import { WorkerSessions, useWorkerClock } from "./WorkerSessions.tsx";
+import { investigation, diagnosis, safe, stamp, WatchStation } from "./WatchStation.tsx";
 
 type PromptFor = { limit: true } | { pr: string };
 interface Report { title: string; body: string; pr?: string }
@@ -19,8 +20,10 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
   const available = watcherAvailable();
   const [revision, setRevision] = useState(0);
   const station = mode === "station";
-  const watcher = usePoll(watcherState, active && available, station ? 1_000 : 10_000, revision);
+  const [showWorkers, setShowWorkers] = useState(false);
+  const [workerFocus, setWorkerFocus] = useState("");
   const [report, setReport] = useState<Report>();
+  const watcher = usePoll(watcherState, active && available, station || report || showWorkers ? 1_000 : 10_000, revision);
   const [offset, setOffset] = useState(0);
   const [prompt, setPrompt] = useState<PromptFor>();
   const [operation, setOperation] = useState("");
@@ -33,13 +36,14 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
   const watched = new Set(config?.prs.map((p) => p.pr));
   const titles = new Map(prs.map((p) => [prKey(p).toLowerCase(),p.title]));
   const room = Math.max(1, height - 5);
-  const detail = report?.pr && config?.prs.find((p) => p.pr === report.pr);
+  const detail = report?.pr ? config?.prs.find((p) => p.pr === report.pr) : undefined;
+  useWorkerClock(active && !!report && !showWorkers && !!config?.worker_runs?.some(w => w.state === "running"));
   const body = [];
   if (detail && config) {
     body.push(detail.title || titles.get(detail.pr), `${detail.state} · CI ${detail.ci}` +
       (detail.checked ? ` · checked ${stamp(detail.checked)}` : ""), detail.error);
     const summary = diagnosis(detail, config);
-    body.push("Current CI · " + detail.sha.slice(0, 8), summary.checkCounts, summary.headline, summary.retry);
+    body.push("Current CI · " + detail.sha.slice(0, 8), summary.checkCounts, investigation(detail, config), summary.headline, summary.retry);
     if (detail.failing_jobs?.length) body.push(`Failing jobs (${detail.failing_jobs.length})`, ...detail.failing_jobs.map((job) => "✗ " + safe(job.name) + " · " + safe(job.url || job.id)));
     body.push(...summary.descriptions);
     if (summary.priorTitle) body.push(summary.priorTitle, ...(summary.priorDetails.length ? summary.priorDetails : [summary.priorPreview]));
@@ -73,24 +77,27 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
     setRevision((n) => n + 1);
   });
   const lastReport = useRef<Report | undefined>(undefined);
-  const reportGeneration = useRef(0);
+  const reportKey = report?.pr;
+  const reportHead = detail?.sha;
+  const findings = JSON.stringify(detail?.findings ?? []);
+  useEffect(() => {
+    if (!reportKey) return;
+    let live = true;
+    const publish = (body: string) => {
+      if (live) setReport(current => current?.pr === reportKey ? {...current, body} : current);
+    };
+    void watcherCommand(["report", reportKey]).then(publish, err => publish(String(err)));
+    return () => { live = false; };
+  }, [reportKey, reportHead, findings]);
   const closeReport = () => {
-    reportGeneration.current++;
     lastReport.current = report;
     setReport(undefined);
   };
   const toggle = available && config ? (pr: string) => configure([watched.has(pr.toLowerCase()) ? "unwatch" : "watch", pr]) : undefined;
   const openReport = (pr: string) => {
-    const id = ++reportGeneration.current;
     setOffset(0); setReport({title: pr, pr: pr.toLowerCase(), body: ""});
-    void watcherCommand(["report", pr]).then((body) => {
-      if (id === reportGeneration.current) setReport({title: pr, pr: pr.toLowerCase(), body: body || "No watcher report yet."});
-    }).catch((err) => {
-      if (id === reportGeneration.current) setReport({title: pr, pr: pr.toLowerCase(), body: String(err)});
-    });
   };
   const showEvent = (title: string, body: string) => {
-    reportGeneration.current++;
     setOffset(0); setReport({title, body});
   };
   useMouseNavigation({back: closeReport, leave: closeReport, forward: () => {}}, 7, active && !!report && !prompt);
@@ -100,7 +107,10 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
     else if (last) showEvent(last.title, last.body);
   }}, 2, active && !report && !prompt && !!lastReport.current);
   useInput((input, key) => {
-    if (prompt) return;
+    if (prompt || showWorkers) return;
+    if (input === "s" && config && (station || report)) {
+      setWorkerFocus(report?.pr || ""); setShowWorkers(true); return;
+    }
     if (report) {
       if (key.upArrow || input === "k") scroll(-1);
       else if (key.downArrow || input === "j") scroll(1);
@@ -142,12 +152,13 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
     `${config.backend === "claude" ? "Claude" : "Codex"} watcher · ${watched.size} selected · ${!watched.size ? "idle" : config.enabled ? "on" : "paused"} · limit ${config.retry_limit}` +
       (config.last_poll && watched.size ? ` · full poll ${stamp(config.last_poll)}` : "") + (station ? "" : "   Open Watcher") :
     available ? watcher.error || "Loading PR watcher…" : "Install Python 3.9+ to use the PR watcher."}</Text></MouseBox>;
-  const overlay = (station && config) || report ? <>
+  const overlay = showWorkers && config ? <WorkerSessions active={active} runs={(config.worker_runs ?? []).filter(r => !workerFocus || r.pr === workerFocus)} focus={workerFocus} height={height} width={width} onClose={() => setShowWorkers(false)}/> : (station && config) || report ? <>
     {station && config && <WatchStation snapshot={config} onConnect={connectJenkins} refreshing={operation === "refresh"} height={height} width={width} initialPr={currentKey} titles={titles} hidden={!!report}
       active={active && !report && !prompt} onReport={openReport} onRemove={(pr) => configure(["unwatch", pr])}
       onCopy={(pr) => setPrompt({pr})} onEvent={showEvent} />}
     {report && <MouseBox onScroll={prompt ? undefined : scroll} flexDirection="column" borderStyle="round" borderColor={c.border} paddingX={1} flexGrow={1}>
       <Box justifyContent="space-between"><Text bold color={c.accentHi} wrap="truncate">{safe(report.title)}</Text>
+        <Button shortcut={!prompt ? "s" : undefined} color={c.accentHi}>[s Agent sessions]</Button>
         {report.pr && <Button color={c.accentHi} onClick={prompt ? undefined : () => void run(["report", report.title, "--copy"], setNotice)}>[Copy CI report]</Button>}
         <Button onClick={prompt ? undefined : closeReport} color={c.accentHi}>[Back]</Button></Box>
       {lines.slice(offset, offset + room).map(({ row, start, end }, i) => {
@@ -167,6 +178,6 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
         else setNotice("Choose 0, 1 or 2 retries.");
       } else void run(["feedback", prompt.pr, "--latest", "--copy", ...(input.trim() ? ["--author", input.trim()] : [])], setNotice);
     }} /> : message ? <Text color={c.warn} wrap="truncate">{safe(message)}</Text> : undefined;
-  const hints = prompt ? "" : report ? "report" : station ? "watcher" : "";
-  return { watched, toggle, header, overlay, footer, hints, modal: !!(prompt || report || station) };
+  const hints = prompt ? "" : showWorkers ? "workers" : report ? "report" : station ? "watcher" : "";
+  return { watched, toggle, header, overlay, footer, hints, modal: !!(prompt || report || station || showWorkers) };
 }

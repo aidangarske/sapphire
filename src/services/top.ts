@@ -23,11 +23,17 @@ export interface CiFinding {
   reason: string; evidence: string; count: number; decision?: string;
 }
 export interface WatchedPr {
+  progress?: {phase: string; updated: number}; retry_after?: number;
   failing_jobs?: { id: string; name: string; url: string }[]; observed_failure?: string; failed_checks?: number | null; pending_checks?: number | null;
   previous_failure?: { sha: string; findings: CiFinding[] } | null;
   findings?: CiFinding[]; pr: string; title: string; state: string; ci: string; sha: string; checked: number | null; error: string }
 export interface RetryRun { pr: string; sha: string; job: string; name: string; state: string; attempt: number; run_id: number; updated: number }
+export interface WorkerRun {
+  id: string; pr: string; sha: string; job: string; backend: string; model: string;
+  started: number; finished: number | null; state: string; evidence: Record<string,unknown>; verdict: string; reply: string;
+}
 export interface Watcher {
+  worker_runs?: WorkerRun[];
   backend?: "codex" | "claude";
   jenkins_connection?: "connected" | "connecting" | "signin" | "unavailable";
   scope: "selected"; enabled: boolean; retry_limit: number; error: string | null; last_poll: number | null; sample_error?: string;
@@ -103,7 +109,7 @@ async function codexSessions(): Promise<LocalSession[]> {
   let output: string;
   try {
     output = (await exec(process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof",
-      ["-nP", "-Fpcn", "+d", locks], { timeout: 9000 })).stdout;
+      ["-nP", "-a", "-c", "/codex/i", "-Fpcn", "+d", locks], { timeout: 9000 })).stdout;
   } catch (err) {
     const e = err as { code?: number; stdout?: string; stderr?: string };
     if (e.stdout) output = e.stdout;
@@ -164,8 +170,8 @@ async function checkout(cwd: string) {
   } catch { return { branch: "", repos: [] as string[] }; }
 }
 
-export async function liveSessions(claudeOnly = false) {
-  const results = await Promise.allSettled(claudeOnly ? [claudeSessions()] : [claudeSessions(), codexSessions()]);
+export async function liveSessions() {
+  const results = await Promise.allSettled([claudeSessions(), codexSessions()]);
   const sessions: LocalSession[] = [], errors: string[] = [];
   const sessionPrs: Pr[] = [];
   results.forEach((result, i) => {

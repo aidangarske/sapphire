@@ -14,6 +14,10 @@ import zlib
 from urllib.parse import quote, unquote, urlsplit
 
 BROWSER = Path.home() / ".local/share/claude-pr-router" / "jenkins/Sapphire Jenkins.app/Contents/MacOS/SapphireJenkins"
+READER = Path.home() / ".local/share/sapphire/jenkins/Sapphire Jenkins Reader.app/Contents/MacOS/ReadJenkins"
+ROOT = "https://cloud.wolfssl-test.com/jenkins/"
+METADATA = "api/json?tree=number,artifacts%5BrelativePath%5D"
+TESTS = "testReport/api/json?tree=suites%5Bcases%5BclassName,name,status,errorDetails%5D%5D"
 TEXT = (".xml", ".trx", ".log", ".txt")
 LIMIT = 1024 * 1024
 
@@ -22,7 +26,7 @@ def canonical_build(url):
         parsed = urlsplit(url)
     except (TypeError, ValueError):
         return ""
-    if parsed.scheme != "https" or parsed.netloc != "cloud.wolfssl-test.com" or parsed.query:
+    if parsed.scheme != "https" or parsed.netloc != "cloud.wolfssl-test.com" or parsed.query or parsed.fragment:
         return ""
     parts = parsed.path.rstrip("/").split("/")
     if parts[-2:] == ["display", "redirect"]: parts = parts[:-2]
@@ -48,65 +52,108 @@ def credential_file():
     return config / "sapphire/jenkins.netrc"
 
 
-def token_request(url, limit, tail=False):
-    args = ["curl", "--disable", "--silent", "--fail", "--globoff", "--proto", "=https",
-            "--netrc-file", str(credential_file()), "--max-time", "7", "--max-filesize", str(limit)]
-    if tail:
+def sensitive_artifact(name):
+    return re.search(r"config|credential|password|secret|token|(?:^|[/_.-])env(?:$|[/_.-])", name, re.I)
+
+
+def diagnostic_artifact(name):
+    return (safe_name(name) and name.lower().endswith(TEXT + (".zip",)) and
+            not sensitive_artifact(name) and
+            bool(re.search(r"test|fail|junit|console|output|build.?log|diagnostic|\.trx$", name, re.I)))
+
+
+def resource(build, kind, name=None):
+    """Closed set of reads. Callers cannot supply an HTTP verb, body or destination URL."""
+    if kind == "identity" and not build and name is None:
+        return ROOT + "whoAmI/api/json", 16000
+    prefix = canonical_build(build)
+    if not prefix or prefix != build:
+        raise ValueError("Expected the failing numbered Jenkins build")
+    routes = {"console": ("consoleText", 196608), "metadata": (METADATA, 262144), "tests": (TESTS, LIMIT)}
+    if kind in routes and name is None:
+        suffix, limit = routes[kind]
+        return prefix + suffix, limit
+    if kind == "artifact" and diagnostic_artifact(name):
+        return prefix + "artifact/" + quote(name, safe="/"), LIMIT
+    raise ValueError("Jenkins read is outside the allowed evidence routes")
+
+
+def get(build, kind, name=None):
+    url, limit = resource(build, kind, name)
+    path = credential_file()
+    if not path.is_file():
+        if not READER.is_file():
+            return b""
+        args = [str(READER), kind] + ([build] if build else []) + ([name] if name else [])
+        result = subprocess.run(args, capture_output=True, timeout=12)
+        return result.stdout if result.returncode == 0 and len(result.stdout) <= limit else b""
+    if stat.S_IMODE(path.stat().st_mode) & 0o077:
+        return b""
+    args = ["curl", "--disable", "--request", "GET", "--silent", "--fail", "--globoff", "--proto", "=https",
+            "--max-redirs", "0", "--netrc-file", str(path), "--max-time", "7", "--max-filesize", str(limit)]
+    if kind == "console":
         args += ["--range", "-%d" % limit]
-    # All callers construct URLs under the fixed Jenkins origin. Redirects stay disabled.
-    result = subprocess.run([*args, "--write-out", "\n%{http_code}", url], capture_output=True, timeout=9)
+    result = subprocess.run([*args, "--write-out", "\n%{http_code}", "--", url], capture_output=True, timeout=9)
     body, _, code = result.stdout.rpartition(b"\n")
     if result.returncode or code not in (b"200", b"206") or len(body) > limit:
         return b""
     return body
 
 
-def token_json(url, limit):
+def token_json(build, kind):
     try:
-        value = json.loads(token_request(url, limit))
+        value = json.loads(get(build, kind))
         return value if isinstance(value, dict) else {}
     except (UnicodeError, ValueError):
         return {}
 
 
-def token_reader(action, build=""):
+def token_reader(action, build="", diagnose=None):
+    prefix = canonical_build(build)
+    if action not in ("connect", "probe", "read") or (action == "read" and not prefix):
+        return {"state": "unavailable"}
     path = credential_file()
-    if not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
+    if path.is_file() and stat.S_IMODE(path.stat().st_mode) & 0o077:
         return {"state": "signin"}
-    who = token_json("https://cloud.wolfssl-test.com/jenkins/whoAmI/api/json", 16000)
+    who = token_json("", "identity")
     if who.get("authenticated") is not True or who.get("anonymous") is True or not who.get("name") or who["name"] == "anonymous":
         return {"state": "signin"}
-    if action in ("probe", "connect"):
+    if action != "read":
         return {"state": "connected"}
-    prefix = canonical_build(build)
-    if action != "read" or not prefix:
-        return {"state": "unavailable"}
-    info = token_json(prefix + "api/json?tree=number,artifacts%5BrelativePath%5D", 256 * 1024)
+    info = token_json(prefix, "metadata")
     if info.get("number") != int(prefix.rstrip("/").split("/")[-1]):
         return {"state": "unavailable"}
-    console = token_request(prefix + "consoleText", 196608, tail=True)
-    tests = token_json(prefix + "testReport/api/json?tree=suites%5Bcases%5BclassName,name,status,errorDetails%5D%5D", LIMIT)
+    console = get(prefix, "console").decode(errors="replace")
+    tests = token_json(prefix, "tests")
     failures = []
     for suite in tests.get("suites", []):
         for case in suite.get("cases", []):
             if case.get("status") in ("FAILED", "REGRESSION") and len(failures) < 60:
                 failures.append("FAIL: %s.%s %s" % (case.get("className", ""), case.get("name", ""), case.get("errorDetails") or ""))
     artifacts = []
-    candidates = [a.get("relativePath") for a in info.get("artifacts", []) if isinstance(a, dict)]
-    candidates = [name for name in candidates if safe_name(name) and name.lower().endswith(TEXT + (".zip",))]
-    for name in candidates[:3]:
-        data = token_request(prefix + "artifact/" + quote(name, safe="/"), LIMIT)
-        if data:
-            artifacts.append({"path": name, "data": base64.b64encode(data).decode("ascii")})
-    return {"state": "ok", "consoleText": console.decode(errors="replace"), "failures": failures, "artifacts": artifacts}
+    labels = diagnose(console.splitlines())[0] if diagnose else {}
+    if not failures and not set(labels).difference({"build command failed", "test failure"}):
+        candidates = [a.get("relativePath") for a in info.get("artifacts", []) if isinstance(a, dict)]
+        candidates = sorted((n for n in candidates if diagnostic_artifact(n)),
+                            key=lambda n: not re.search("fail|junit|lasttest|test.?result", n, re.I))
+        for name in candidates[:3]:
+            data = get(prefix, "artifact", name)
+            if data:
+                item = {"path": name, "data": base64.b64encode(data).decode("ascii")}
+                artifacts.append(item)
+                if diagnose and any(diagnose(lines)[0] for _, lines in artifact_parts(item)):
+                    break
+    return {"state": "ok", "consoleText": console, "failures": failures, "artifacts": artifacts}
 
 
-def browser(*args):
+def browser(action, build="", diagnose=None):
     try:
-        if not BROWSER.is_file() or credential_file().is_file():
-            return token_reader(*args)
-        p = subprocess.run([str(BROWSER), *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                           timeout=615 if args == ("connect",) else 40)
+        if action != "connect" or credential_file().is_file() or not BROWSER.is_file():
+            return token_reader(action, build, diagnose)
+        if not READER.is_file():
+            return {"state": "unavailable"}
+        # Only the operator's interactive sign-in window runs the legacy WebView.
+        p = subprocess.run([str(BROWSER), "connect"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=615)
         if p.returncode == 0:
             data = json.loads(p.stdout)
             if isinstance(data, dict):
@@ -114,6 +161,7 @@ def browser(*args):
     except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
     return {"state": "unavailable"}
+
 
 def excerpt(line):
     # CI can echo environment or request headers. Persist only diagnostic lines.
@@ -163,7 +211,7 @@ def artifact_parts(item):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             remaining, count = 2 * LIMIT, 0
             for f in archive.infolist():
-                if (not safe_name(f.filename) or not f.filename.lower().endswith(TEXT) or f.flag_bits & 1
+                if (not safe_name(f.filename) or sensitive_artifact(f.filename) or not f.filename.lower().endswith(TEXT) or f.flag_bits & 1
                         or f.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                         or not 0 < f.file_size <= min(LIMIT, remaining)):
                     continue
@@ -177,7 +225,7 @@ def artifact_parts(item):
         return
 
 def collect(url, diagnose):
-    result = browser("read", url)
+    result = browser("read", url, diagnose)
     state = result.get("state")
     if state != "ok":
         return dict(state="signin" if state == "signin" else "unavailable", evidence=[], sources=[])

@@ -103,17 +103,25 @@ describe("Top", () => {
     let sessionId = "", opened = "";
     const props = { watched: new Set(["org/r#1"]), width: 110, height: 20, active: true, setHints: () => {},
       panel: { prs: [pr, { ...pr, repo: "Other/R", headRepo: "other/r", title: "Unrelated change" }],
-        prStatus: "", refreshSessions: () => {}, sessions: [{ ...session, id: "local", name: "Local note", branch: "", repos: [] }, session], sessionsLoaded: true, sessionError: "", refresh: () => {} },
+        prStatus: "", refreshSessions: () => {}, sessions: [{ ...session, id: "local", provider: "Codex" as const, name: "Local note", branch: "", repos: [] }, session], sessionsLoaded: true, sessionError: "", refresh: () => {} },
       onSession: (id: string) => { sessionId = id; }, onPr: (p: Pr) => { opened = prKey(p); } };
     const renderView = () => <ThemeProvider id="sapphire"><TopScreen {...props} sessionId={sessionId}/></ThemeProvider>;
     const ui = render(renderView());
     const tick = () => new Promise((r) => setTimeout(r, 30));
     try {
       await tick();
-      expect(ui.lastFrame()).toContain("Claude sessions");
+      expect(ui.lastFrame()).toContain("Live sessions");
       expect(ui.lastFrame()).not.toContain("Fix the build");
       expect(ui.lastFrame()).toContain("Org/R (1)");
+      expect(ui.lastFrame()).toContain("Codex");
+      expect(ui.lastFrame()).toContain("Claude");
       expect(ui.lastFrame()).toContain("Local sessions (1)");
+      ui.stdin.write("\r"); await tick();
+      expect(sessionId).toBe("local");
+      ui.rerender(renderView()); await tick();
+      expect(ui.lastFrame()).toContain("Codex · busy · PID 9");
+      ui.stdin.write("\x1b[D"); await tick();
+      ui.rerender(renderView()); await tick();
       ui.stdin.write("\x1b[B"); await tick();
       ui.stdin.write("\x1b[C"); await tick();
       expect(sessionId).toBe(session.id);

@@ -11,9 +11,9 @@ const SECTIONS: [string, string[]][] = [
   ["Global", [TABS.map(t => `${t.key} ${t.label}`).join(" · "), "Tab    cycle views", "u      update Daily Notes", "t      cycle theme", "?      this help", "q      quit"]],
   ["Notes", ["j / k      switch note", "e or ⏎     edit (Daily Notes opens externally)", "Cmd-click  Daily Notes path opens in Zed", "E          edit in $EDITOR", "n new · r rename · d delete", "/          search (name + text)"]],
   ["Editor", ["type to edit · ↑↓←→ move", "Ctrl+S     save", "Esc        save & close", "Ctrl+Q     discard changes", "Ctrl+A/E   line start / end", "Ctrl+W     delete word"]],
-  ["Top", ["↑↓ choose a live Claude session", "→ / Enter  session overview", "→ / Enter  open selected PR", "← / Esc  back · r refresh"]],
+  ["Top", ["↑↓ choose a live Codex or Claude session", "→ / Enter  session overview", "→ / Enter  open selected PR", "← / Esc  back · r refresh"]],
   ["PRs", ["↑↓ select · ←→ filter by category", "a/s/d/f/g  created · attention · review · assigned · ready", "Enter opens PR in browser", "w watch/unwatch selected PR · l retry limit", "i CI report · c copy reviewer feedback", "v open Watcher tab · r refresh", "← / Esc  return to session after a jump"]],
-  ["Watcher", ["b switch Codex / Claude", "↑↓ select a PR for its CI summary", "Enter full report · a watchlist/activity", "w remove PR · p pause/resume · l retry limit", "Esc PRs · r refresh"]],
+  ["Watcher", ["s inspect CI agent sessions", "b switch Codex / Claude", "↑↓ select a PR for its CI summary", "Enter full report · a watchlist/activity", "w remove PR · p pause/resume · l retry limit", "Esc PRs · r refresh"]],
 ];
 
 export function HelpOverlay({onClose, height = 30, width = 100}: {onClose?: () => void; height?: number; width?: number} = {}) {

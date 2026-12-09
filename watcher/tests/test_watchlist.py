@@ -7,7 +7,7 @@ import io
 import zipfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 loader = importlib.machinery.SourceFileLoader("watcher", str(Path(__file__).resolve().parents[1] / "scripts/pr_watcher.py"))
 watcher = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -61,12 +61,69 @@ class WatchlistTests(unittest.TestCase):
         watcher.analyze.side_effect = None
         watcher.analyze.return_value = ("uncertain", "No diagnostic.")
         watcher.assess(self.db, KEY, pr, facts, [1])
-        watcher.analyze.assert_called_once_with(facts, self.db, KEY, token, "claude")
+        watcher.analyze.assert_called_once_with(facts, self.db, KEY, token, "claude", ANY)
         watcher.put(self.db, "backend", "codex")
         watcher.assess(self.db, KEY, pr, facts, [1])
-        watcher.analyze.assert_called_with(facts, self.db, KEY, token, "codex")
+        watcher.analyze.assert_called_with(facts, self.db, KEY, token, "codex", ANY)
         watcher.assess(self.db, KEY, pr, facts, [0])
         self.assertEqual(watcher.analyze.call_count, 2)
+
+    def test_worker_lifecycle_is_visible_from_another_connection(self):
+        token = self.select()
+        pr = dict(self.pr, token=token, sha="run-head")
+        def worker(facts, db, key, token, backend, run_id):
+            with watcher.contextlib.closing(watcher.db_open(readonly=True)) as reader:
+                run = watcher.recent_workers(reader)[0]
+                self.assertEqual((run["id"], run["state"], run["job"]), (run_id, "starting", "build"))
+                self.assertEqual(run["evidence"], facts)
+            return "uncertain", "No matching diagnostic."
+        watcher.analyze.side_effect = worker
+        watcher.assess(self.db, KEY, pr, {"group_size": 3}, [1], "build")
+        run = watcher.recent_workers(self.db, KEY)[0]
+        self.assertEqual((run["sha"], run["state"], run["verdict"]), ("run-head", "completed", "uncertain"))
+        watcher.assess(self.db, KEY, pr, {"group_size": 3}, [1], "build")
+        self.assertEqual(len(watcher.recent_workers(self.db)), 1)
+        watcher.analyze.side_effect = RuntimeError("private provider error")
+        with self.assertRaises(RuntimeError):
+            watcher.assess(self.db, KEY, pr, {"diagnostics": ["compiler error"]}, [1], "compile")
+        run = watcher.recent_workers(self.db)[0]
+        self.assertEqual(run["state"], "error")
+        self.assertNotIn("private", run["reply"])
+        self.configure("unwatch", KEY)
+        self.assertEqual(len(watcher.recent_workers(self.db)), 2)
+
+    def test_jenkins_transport_permits_only_scoped_gets(self):
+        j = watcher.jenkins
+        build = "https://cloud.wolfssl-test.com/jenkins/job/CI/7/"
+        path = watcher.STATE / "token"
+        path.write_text("fixture")
+        path.chmod(0o600)
+        with patch.object(j, "credential_file", return_value=path), patch.object(j.subprocess, "run") as run:
+            for scope, kind, name in [(build, "delete", None), (build, "build", None),
+                      (build, "artifact", "../results.log"), (build, "artifact", "secret-test.log"),
+                      (build, "artifact", "other.zip"), ("https://example.org/job/CI/7/", "console", None)]:
+                with self.assertRaises(ValueError):
+                    j.get(scope, kind, name)
+            run.assert_not_called()
+            run.return_value.returncode, run.return_value.stdout = 0, b"log\n200"
+            self.assertEqual(j.get(build, "artifact", "junit/test.xml"), b"log")
+            args = run.call_args.args[0]
+            self.assertEqual(args[args.index("--request")+1], "GET")
+            self.assertEqual(args[args.index("--max-redirs")+1], "0")
+            self.assertEqual(args[-1], build + "artifact/junit/test.xml")
+            run.return_value.stdout = b"redirect\n302"
+            self.assertEqual(j.get(build, "console"), b"")
+
+    def test_jenkins_skips_artifacts_when_the_test_report_identifies_a_failure(self):
+        j = watcher.jenkins
+        info = {"number": 7, "artifacts":[{"relativePath":"junit/test.xml"}]}
+        tests = {"suites":[{"cases":[{"name":"case", "status":"FAILED","errorDetails":"assertion failed"}]}]}
+        with patch.object(j, "token_json", side_effect=[{"authenticated":True,"name":"fixture"},info,tests]), patch.object(j, "get", return_value=b"") as get:
+            build = "https://cloud.wolfssl-test.com/jenkins/job/CI/7/"
+            result = j.token_reader("read", build, watcher.diagnostics)
+            self.assertEqual(result["artifacts"], [])
+            self.assertIn("assertion failed", result["failures"][0])
+            get.assert_called_once_with(build, "console")
 
     def test_token_reader_accepts_only_verified_identity_and_canonical_builds(self):
         j = watcher.jenkins
@@ -79,7 +136,7 @@ class WatchlistTests(unittest.TestCase):
             read.return_value = {"authenticated": True, "name": "demo"}
             self.assertEqual(j.token_reader("probe")["state"], "connected")
             self.assertEqual(j.token_reader("read", "https://example.org/job/demo/1/")["state"], "unavailable")
-            self.assertTrue(all("whoAmI" in c.args[0] for c in read.call_args_list))
+            self.assertTrue(all(c.args == ("", "identity") for c in read.call_args_list))
             path.chmod(0o644)
             read.reset_mock()
             self.assertEqual(j.token_reader("probe")["state"], "signin")
@@ -262,6 +319,7 @@ class WatchlistTests(unittest.TestCase):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf,"w") as z:
             z.writestr("../secret.txt", "foo.c:15: error: should not appear")
+            z.writestr("results/secrets.log", "src/private.c:17: error: should not appear")
             z.writestr("test.xml", '<testsuite><testcase name="key" classname="suite"><failure message="Assertion failed">wrong value</failure></testcase></testsuite>')
             z.writestr("logs/build.log", "src/a.c:12: error: wrong type\npassword=hunter2 src/b.c:10: error: redacted")
         data = dict(state="ok", artifacts=[dict(path="results/tests.zip", data=base64.b64encode(buf.getvalue()).decode())])
@@ -271,6 +329,7 @@ class WatchlistTests(unittest.TestCase):
         self.assertIn(["Assertion failed", "results/tests.zip/test.xml"], result["evidence"])
         self.assertNotIn("hunter2", str(result))
         self.assertNotIn("secret.txt", str(result))
+        self.assertNotIn("src/private.c", str(result))
 
     def test_manual_same_head_recovery_and_expired_login(self):
         build = "https://cloud.wolfssl-test.com/jenkins/job/tests/7"

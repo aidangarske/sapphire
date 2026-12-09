@@ -8,7 +8,7 @@ import { wrapSegments } from "../editor.ts";
 import type { PrPanel } from "../usePrPanel.ts";
 import { useTheme } from "../useTheme.tsx";
 
-type Row = PrListRow | { kind: "text"; text: string } | { kind: "session"; id: string; name: string; state: string };
+type Row = PrListRow | { kind: "text"; text: string } | { kind: "session"; id: string; name: string; state: string; provider: Session["provider"] };
 
 function groupSessions(sessions: Session[], prs: Pr[]): Row[] {
   const groups = new Map<string, { label: string; rows: Row[] }>();
@@ -22,7 +22,7 @@ function groupSessions(sessions: Session[], prs: Pr[]): Row[] {
     const label = repo ? canonical.get(repo.toLowerCase()) || repo : "Local sessions";
     const key = label.toLowerCase();
     const group = groups.get(key) || { label, rows: [] };
-    group.rows.push({ kind: "session", id: session.id, name: session.name, state: session.state });
+    group.rows.push({ kind: "session", id: session.id, name: session.name, state: session.state, provider: session.provider });
     groups.set(key, group);
   }
   return [...groups.values()].sort((a,b) => a.label.localeCompare(b.label)).flatMap(({ label, rows }) =>
@@ -44,7 +44,7 @@ export function TopScreen({ active, width, height, setHints, panel, sessionId, i
   if (!sessionId) {
     rows.push(...groupSessions(sessions, panel.prs));
   } else if (session) {
-    const summary = [`${session.state} · PID ${session.pid}`, session.taskContext,
+    const summary = [`${session.provider} · ${session.state} · PID ${session.pid}`, session.taskContext,
       session.activity && `Activity · ${session.activity}`, [session.cwd, session.branch].filter(Boolean).join(" · ")]
       .filter((s): s is string => !!s).map((s) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, " "));
     for (const { row, start, end } of wrapSegments(summary, width - 5)) {
@@ -107,9 +107,9 @@ export function TopScreen({ active, width, height, setHints, panel, sessionId, i
   }, { isActive: active });
   const focused = rows[index];
   const empty = sessionId ? panel.sessionsLoaded ? "This session has ended. Press Esc for live sessions." : "Loading session…" :
-    panel.sessionsLoaded ? "No live Claude sessions." : "Checking Claude sessions…";
+    panel.sessionsLoaded ? "No live Codex or Claude sessions." : "Checking for live sessions…";
   return <Box flexDirection="column" width={width} height={height}>
-    <Text bold color={c.accentHi} wrap="truncate">{sessionId ? session?.name || "Session overview" : `Claude sessions · ${sessions.length}`}</Text>
+    <Text bold color={c.accentHi} wrap="truncate">{sessionId ? session?.name || "Session overview" : `Live sessions · ${sessions.length}`}</Text>
     <MouseBox onScroll={scroll} flexDirection="column" borderStyle="round" borderColor={c.border} paddingX={1} flexGrow={1}>
       <Box flexDirection="column">
         {!rows.length && <Text color={c.muted}>{empty}</Text>}
@@ -121,7 +121,7 @@ export function TopScreen({ active, width, height, setHints, panel, sessionId, i
           const glyph = row.state === "busy" ? "●" : row.state === "waiting" ? "!" : row.state === "failed" ? "✗" : "○";
           const color = row.state === "busy" ? c.warn : row.state === "waiting" || row.state === "failed" ? c.bad : c.muted;
           return <MouseBox key={row.id} onClick={() => open(row)} flexDirection="column"><Text wrap="truncate" backgroundColor={selected ? c.bg3 : undefined}>
-            {selected ? "› " : "  "}<Text color={color}>{glyph} {row.state.padEnd(9)}</Text><Text color={c.text}>{row.name}</Text>
+            {selected ? "› " : "  "}<Text color={color}>{glyph} {row.state.padEnd(9)}</Text><Text color={c.accent}>{row.provider.padEnd(7)}</Text><Text color={c.text}>{row.name}</Text>
           </Text></MouseBox>;
         })}
       </Box>

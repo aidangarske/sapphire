@@ -25,7 +25,7 @@ Run `sapphire update` to upgrade. You can also [download a binary](https://githu
 | --- | --- |
 | **1 · PRs** | See open PRs grouped by repo. Click **Refresh** in the footer or press `r`. Select a PR and press `w` to watch it. |
 | **2 · Watcher** | See which jobs failed, the diagnosis, and what happened after a retry. Press `i` on the PRs tab for a report or `c` to copy review feedback. |
-| **3 · Top** | Open a live Claude session to see what it’s doing and which PRs belong to it. |
+| **3 · Top** | Open a live Codex or Claude session to see what it’s doing and which PRs belong to it. |
 | **4 · Notes** | Edit local Markdown notes and read your daily GitHub activity. |
 
 Press `?` for shortcuts and `q` to quit.

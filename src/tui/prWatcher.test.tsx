@@ -1,7 +1,8 @@
 import { expect, it } from "bun:test";
 import { render } from "ink-testing-library";
 import type { RetryRun, WatchedPr, Watcher } from "../services/top.ts";
-import { activityRows, diagnosis, retrySummary, watchLabel, WatchStation } from "./components/WatchStation.tsx";
+import { WorkerSessions } from "./components/WorkerSessions.tsx";
+import { activityRows, diagnosis, investigation, retrySummary, watchLabel, WatchStation } from "./components/WatchStation.tsx";
 
 const pr: WatchedPr = { pr: "wolfssl/test#7", title: "Repair CI", ci: "FAILURE", state: "OPEN", sha: "abc", error: "", checked: 123 };
 const run: RetryRun = { pr: pr.pr, job: "1", sha: "abc", run_id: 7, attempt: 1, updated: 123, state: "running", name: "macOS build" };
@@ -42,7 +43,7 @@ it("shows the saved diagnosis, shared compiler diagnostic and retry decision dir
     expect(ui.lastFrame()).toContain("tests/api/example.c:12");
     expect(ui.lastFrame()).toContain("No automatic retry");
     expect(diagnosis({ ...p, ci: "SUCCESS" }, snapshot).headline).toContain("CI passed");
-    expect(diagnosis({ ...p, findings: [] }, snapshot).headline).toContain("Diagnosing");
+    expect(investigation({ ...p, findings: [] }, snapshot)).toContain("Queued for investigation");
     for (const [ci, message] of [["CANCELLED", "cancelled checks"], ["NEUTRAL", "skipped or neutral"]]) {
       const summary = diagnosis({ ...p, ci }, snapshot);
       expect(summary.headline).toContain(message);
@@ -75,4 +76,34 @@ it("groups matching job reports by commit and keeps reviews and individual job d
   const rows = activityRows([base, {id: 3, ts: 24, pr: pr.pr, message: "Copilot: inline"},
     { ...base, id: 2, message: "make check" }, { ...base, id: 1, sha: "older" }]);
   expect(rows.map((r) => r.entries.map((e) => e.id))).toEqual([[4, 2], [3], [1]]);
+});
+
+it("distinguishes running AI from a queued investigation and shows the worker timeout", () => {
+  const started = Date.now() / 1000 - 12;
+  const run = {id:"worker", pr:pr.pr, sha:pr.sha, job:"cmake", backend:"claude", model:"haiku",
+    started, finished:null, state:"running", evidence:{group_size:3}, verdict:"", reply:""};
+  const snap: Watcher = {scope:"selected", enabled:true, retry_limit:1, error:null, last_poll:null,
+    prs:[pr], retries:[], retry_totals:{}, activity:[], worker_runs:[run]};
+  expect(investigation(pr, snap)).toContain("claude · cmake · Deciding whether to retry");
+  expect(investigation(pr, snap)).toContain("90s worker timeout");
+  expect(investigation({...pr, sha:"next-head"}, snap)).toContain("Queued");
+});
+
+it("updates an open agent session when the worker returns its verdict", async () => {
+  const run = {id:"worker", pr:pr.pr, sha:pr.sha, job:"cmake", backend:"codex", model:"fixture",
+    started:Date.now()/1000 - 5, finished:null, state:"running", evidence:{group_size:4}, verdict:"", reply:""};
+  const props = {focus:pr.pr, height:28, width:92, active:true, onClose:() => {}};
+  const ui = render(<WorkerSessions {...props} runs={[run]} />);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 35));
+  try {
+    await settle();
+    ui.stdin.write("\r"); await settle();
+    expect(ui.lastFrame()).toContain("Deciding whether to retry");
+    expect(ui.lastFrame()).toContain("group_size");
+    ui.rerender(<WorkerSessions {...props} runs={[{...run, state:"completed", finished:run.started+8,
+      verdict:"flake", reply:"Same commit passed on retry."}]} />);
+    await settle();
+    expect(ui.lastFrame()).toContain("completed in 8s");
+    expect(ui.lastFrame()).toContain("flake · Same commit passed on retry.");
+  } finally { ui.unmount(); }
 });

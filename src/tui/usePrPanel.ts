@@ -6,14 +6,13 @@ import { liveSessions, panelPrs } from "../services/top.ts";
 import { usePoll } from "./usePoll.ts";
 
 const fetchPanel = () => fetchPrs(true);
-const fetchClaude = () => liveSessions(true);
 
 // Both tabs consume the same snapshots. Switching between them keeps the
 // in-flight requests, selections and refresh intervals intact.
 export function usePrPanel(active: boolean) {
   const [cached] = useState(() => cachedPrs(true));
   const github = usePoll(fetchPanel, active, 120_000, 0, true);
-  const local = usePoll(fetchClaude, active, 10_000, 0);
+  const local = usePoll(liveSessions, active, 10_000, 0);
   const primary = github.value ?? cached;
   // Router rows provide an offline preview. Resolve their keys against GitHub
   // as well, so a cached open row cannot hide a merge or a newer CI result.

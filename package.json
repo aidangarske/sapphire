@@ -12,6 +12,7 @@
     "bin",
     "src",
     "watcher/scripts/*.py",
+    "watcher/macos",
     "watcher/skills"
   ],
   "scripts": {

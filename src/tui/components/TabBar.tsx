@@ -4,7 +4,7 @@ import { useTheme } from "../useTheme.tsx";
 export const TABS = [
   { id: "prs", key: "1", label: "PRs", command: "Go to Pull Requests" },
   { id: "watcher", key: "2", label: "Watcher", command: "Go to Watcher station" },
-  { id: "top", key: "3", label: "Top", command: "Go to Top (Claude sessions)" },
+  { id: "top", key: "3", label: "Top", command: "Go to Top (Codex and Claude sessions)" },
   { id: "notes", key: "4", label: "Notes", command: "Go to Notes" },
 ] as const;
 export type View = (typeof TABS)[number]["id"];

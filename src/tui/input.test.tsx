@@ -32,7 +32,7 @@ describe("TUI input routing", () => {
     await tick();
     expect(r.lastFrame()).toContain("Needs attention");
 
-    for (const expected of ["Watcher station", "Claude sessions", "Daily Notes", "Needs attention"]) {
+    for (const expected of ["Watcher station", "Live sessions", "Daily Notes", "Needs attention"]) {
       r.stdin.write("\t");
       await tick();
       expect(r.lastFrame()).toContain(expected);
@@ -41,7 +41,7 @@ describe("TUI input routing", () => {
     await tick();
     expect(r.lastFrame()).toContain("Daily Notes");
 
-    for (const [key, expected] of [["2","Watcher station"], ["1","Needs attention"], ["3","Claude sessions"], ["4","Daily Notes"]]) {
+    for (const [key, expected] of [["2","Watcher station"], ["1","Needs attention"], ["3","Live sessions"], ["4","Daily Notes"]]) {
       r.stdin.write(key);
       await tick();
       expect(r.lastFrame()).toContain(expected);
