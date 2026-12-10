@@ -1,5 +1,5 @@
 import { useBindings as useInput, MouseBox, Button, useMouseNavigation } from "../mouse.tsx";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text } from "ink";
 import { useListWindow } from "../useListWindow.ts";
 import { useTheme } from "../useTheme.tsx";
@@ -31,8 +31,9 @@ function pad(s: string, w: number): string {
   return s.length >= w ? s.slice(0, w) : s + " ".repeat(w - s.length);
 }
 
-export function NotesScreen({
+function NotesScreenImpl({
   ws,
+  revision,
   active,
   height,
   width,
@@ -41,6 +42,7 @@ export function NotesScreen({
   toast,
 }: {
   ws: string;
+  revision: number;
   active: boolean;
   height: number;
   width: number;
@@ -72,20 +74,23 @@ export function NotesScreen({
   };
 
   const reload = () => setList(notes.listOrderedNotes(ws));
-  useEffect(reload, [ws]);
+  useEffect(reload, [ws, revision]);
 
-  // A one-line body preview per note, cached until the list changes.
-  const previews = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const n of list) {
-      try {
-        m.set(n.path, previewLine(notes.readNote(n.path), n.name.replace(/\.md$/, "")));
-      } catch {
-        m.set(n.path, "");
-      }
+  // One-line body preview per note, read lazily for the visible window and
+  // cached by mtime so an unchanged note is never re-read from disk.
+  const previewCache = useRef(new Map<string, { mtime: number; preview: string }>());
+  const getPreview = (n: OrderedNote): string => {
+    const hit = previewCache.current.get(n.path);
+    if (hit && hit.mtime === n.modified) return hit.preview;
+    let preview = "";
+    try {
+      preview = previewLine(notes.readNote(n.path), n.name.replace(/\.md$/, ""));
+    } catch {
+      preview = "";
     }
-    return m;
-  }, [list]);
+    previewCache.current.set(n.path, { mtime: n.modified, preview });
+    return preview;
+  };
 
   // Search matches note names AND contents (full text), showing the matching
   // line as a snippet for body/reference hits.
@@ -228,7 +233,7 @@ export function NotesScreen({
           const isDaily = n.name === dailyNoteFile;
           const snippet = isDaily
             ? n.path
-            : n.snippet ?? previews.get(n.path) ?? "";
+            : n.snippet ?? getPreview(n);
           const titleLine = `${isSel ? "▸ " : "  "}${title}`;
           const subLine = isDaily ? `   ${snippet}` : `   ${fmtDate(n.modified)}  ${snippet}`;
           return (
@@ -252,6 +257,8 @@ export function NotesScreen({
     </MouseBox>
   );
 }
+
+export const NotesScreen = memo(NotesScreenImpl);
 
 function ConfirmDelete({ name, onYes, onNo }: { name: string; onYes: () => void; onNo: () => void }) {
   const c = useTheme();

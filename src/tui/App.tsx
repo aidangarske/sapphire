@@ -1,5 +1,5 @@
 import { useBindings as useInput, MouseProvider, useMouseNavigation, usePointer } from "./mouse.tsx";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useApp, useStdout } from "ink";
 import { ThemeProvider } from "./useTheme.tsx";
 import { getTheme, THEMES } from "./theme.ts";
@@ -77,10 +77,13 @@ function Workspace({
     };
   }, [stdout]);
 
-  const toast = (t: string) => {
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const toast = useCallback((t: string) => {
     setToastMsg(t);
-    setTimeout(() => setToastMsg(undefined), 2000);
-  };
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToastMsg(undefined), 2000);
+  }, []);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
 
   // Background poll while the TUI is open: today's wolfSSL GitHub activity and
   // any pending midnight rollover/Daily Notes update.
@@ -189,7 +192,7 @@ function Workspace({
           ) : help ? (
             <HelpOverlay height={contentHeight} width={cols - 2} onClose={() => setHelp(false)} />
           ) : view === "notes" ? (
-            <NotesScreen key={notesRevision} ws={ws} active={!overlay} height={contentHeight} width={cols - 2} suspendAndEdit={suspendAndEdit} setHints={setHints} toast={toast} />
+            <NotesScreen revision={notesRevision} ws={ws} active={!overlay} height={contentHeight} width={cols - 2} suspendAndEdit={suspendAndEdit} setHints={setHints} toast={toast} />
           ) : view === "watcher" ? (
             <WatcherScreen active={!overlay} width={cols - 2} height={contentHeight} prs={panel.prs} initialKey={prFocus}
               setHints={setHints} onBack={() => go({...route, view:"prs"})} />
