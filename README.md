@@ -17,11 +17,27 @@ gh auth login
 sapphire
 ```
 
-**Already have Sapphire?** Run `sapphire update --main` once. After that, `sapphire --update` installs the latest commit from `main` in place. Your workspace and watchlist stay where they are.
+## Update an existing install
 
-Sapphire checks for updates when you open the dashboard, at most once every 15 minutes. To ask first or skip automatic updates, run `sapphire config set auto_update ask` or `sapphire config set auto_update never`. Use `sapphire --update --check` to check immediately.
+On macOS or Linux, run this once to switch your existing copy to updates from `main`.
 
-With a signed-in GitHub CLI, the installer downloads the build for your machine when available. Otherwise it builds that commit with Bun. Use `sapphire --update --release` to follow tagged releases.
+```sh
+sapphire update --main
+```
+
+If you run Sapphire directly from a download, open a terminal in its folder and use its filename, for example `./sapphire-macos-arm64 update --main` or `./sapphire-linux-x64 update --main`. The update keeps your notes and watchlist.
+
+After that, just open Sapphire. On startup it checks for new commits at most once every 15 minutes and installs them automatically when the install folder is writable.
+
+| Action | Command |
+| --- | --- |
+| Update right now | `sapphire --update` |
+| Check which update is available | `sapphire --update --check` |
+| Ask before updating | `sapphire config set auto_update ask` |
+| Update manually only | `sapphire config set auto_update never` |
+| Install the latest tagged release | `sapphire --update --release` |
+
+With a signed-in GitHub CLI, Sapphire downloads the build for your machine when available. Otherwise it builds that commit with Bun.
 
 ## Around the app
 
@@ -45,7 +61,9 @@ sapphire watcher backend claude
 sapphire watcher backend codex
 ```
 
-Only PRs you select with `w` are monitored. The watcher groups related failures, diagnoses them with the selected backend, and applies your retry limit. Passing PRs stay on your watchlist until you remove them with `w`. Press `l` to change the limit, or set it to zero for reports only. Jenkins retests are manual.
+Press `w` in **PRs** to start or stop watching a PR. Passing PRs stay watched across new commits. If an older version removed one, press `w` to add it back.
+
+The watcher groups related failures and diagnoses them with the selected backend. Press `l` to change the retry limit, or set it to zero for reports only. Jenkins retests are manual.
 
 For a script or an SSH session, try `sapphire watcher status --json`, `sapphire pr --json`, or `sapphire note ls`. [Watcher setup](docs/watcher.md) covers headless use and optional Jenkins access.
 
