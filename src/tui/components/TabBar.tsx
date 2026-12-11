@@ -9,6 +9,16 @@ export const TABS = [
 ] as const;
 export type View = (typeof TABS)[number]["id"];
 
+export function TabButton({label, selected, onClick, shortcut}: {
+  label: string; selected: boolean; onClick?: () => void; shortcut?: string;
+}) {
+  const c = useTheme();
+  return <Button onClick={onClick} shortcut={shortcut} color={selected ? c.bg0 : c.muted}
+    backgroundColor={selected ? c.accent : undefined} bold={selected}>
+    {` ${label} `}
+  </Button>;
+}
+
 export function TabBar({ view, workspace, themeName, onView, onCommands, onHelp, onTheme, width = 100 }: {
   view: View; workspace: string; themeName: string; width?: number; onView?: (v: View) => void;
   onCommands?: () => void; onHelp?: () => void; onTheme?: () => void;
@@ -17,10 +27,8 @@ export function TabBar({ view, workspace, themeName, onView, onCommands, onHelp,
   return <Box justifyContent="space-between" paddingX={1} height={1} overflow="hidden">
     <Box flexShrink={0}>
       <Button onClick={onCommands} color={c.accent} bold>{width >= 76 ? "◈ Sapphire  " : "◈ "}</Button>
-      {TABS.map(t => <Button key={t.id} onClick={() => onView?.(t.id)}
-        color={t.id === view ? c.bg0 : c.muted} backgroundColor={t.id === view ? c.accent : undefined} bold={t.id === view}>
-        {" "}{t.key} {t.label}{" "}
-      </Button>)}
+      {TABS.map(t => <TabButton key={t.id} label={`${t.key} ${t.label}`} selected={t.id === view}
+        onClick={() => onView?.(t.id)} />)}
       <Button onClick={() => mouse?.navigate("back")} color={c.accentHi}>{" ‹ "}</Button>
       <Button onClick={() => mouse?.navigate("forward")} color={c.accentHi}>{" › "}</Button>
       <Button onClick={onHelp} color={c.muted}>{" ? "}</Button>

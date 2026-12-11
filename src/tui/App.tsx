@@ -37,6 +37,17 @@ function Workspace({
   const { stdout } = useStdout();
   type Route = {view: View; topSession: string; prFocus: string; picker?: boolean; origin?: PrConversation};
   const initial: Route = {view:TABS[0].id, topSession:"", prFocus:""};
+  const [collapsedRepos, setCollapsedRepos] = useState<Set<string>>(() => new Set());
+  const collapseRepo = useCallback((repo: string, collapsed: boolean) => {
+    setCollapsedRepos(previous => {
+      const key = repo.toLowerCase();
+      if (previous.has(key) === collapsed) return previous;
+      const next = new Set(previous);
+      if (collapsed) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
   const [route, setRoute] = useState<Route>(initial);
   const {view, topSession, prFocus} = route;
   const history = useRef({entries:[initial], index:0});
@@ -216,7 +227,7 @@ function Workspace({
               origin={route.origin} toast={toast} onSession={(id) => !id && route.origin ? travel(-1) : go({view:"top", prFocus:"", topSession:id})}
               onPr={(p) => go({topSession, prFocus:prKey(p), view:"prs"})} active={!overlay} width={cols - 2} height={contentHeight} setHints={setHints} />
           ) : (
-            <PrScreen panel={panel} onSessions={openPrSessions} onWatcher={(key) => go({...route, view:"watcher", prFocus:key})} width={cols - 2} initialKey={prFocus}
+            <PrScreen collapsedRepos={collapsedRepos} onCollapseRepo={collapseRepo} panel={panel} onSessions={openPrSessions} onWatcher={(key) => go({...route, view:"watcher", prFocus:key})} width={cols - 2} initialKey={prFocus}
               onBack={prFocus && topSession ? () => travel(-1) : undefined} active={!overlay} height={contentHeight} setHints={setHints} toast={toast} />
           )}
         </Box>

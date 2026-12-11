@@ -1,6 +1,9 @@
 import { expect, it, spyOn } from "bun:test";
 import { render } from "ink-testing-library";
+import { Box } from "ink";
+import { MouseProvider } from "./mouse.tsx";
 import type { RetryRun, WatchedPr, Watcher } from "../services/top.ts";
+import * as opener from "../platform/opener.ts";
 import * as service from "../services/top.ts";
 import { usePrWatcher } from "./components/PrWatcher.tsx";
 import { WorkerSessions } from "./components/WorkerSessions.tsx";
@@ -142,4 +145,70 @@ it("copies CI with one c from the watchlist, report, and selected activity", asy
     expect(command).toHaveBeenLastCalledWith(["report", key, "--copy", "--sha", sha]);
     expect(command.mock.calls.filter(([args]) => args.includes("--copy")).length).toBe(4);
   } finally { ui.unmount(); command.mockRestore(); state.mockRestore(); }
+});
+
+it("groups station and PR detail buttons on the right and routes each click", async () => {
+  const snapshot: Watcher = {scope:"selected", enabled:true, retry_limit:1, error:null, last_poll:null,
+    prs:[pr], activity:[], retries:[], retry_totals:{}, backend:"codex", jenkins_connection:"signin"};
+  const state = spyOn(service, "watcherState").mockResolvedValue(snapshot);
+  const command = spyOn(service, "watcherCommand").mockResolvedValue("Done");
+  const browser = spyOn(opener, "openUrl").mockImplementation(() => {});
+  function Station({width}: {width: number}) {
+    const view = usePrWatcher(true, "", width, 24, [], "station", () => {});
+    return <Box width={width} flexDirection="column">{view.overlay}</Box>;
+  }
+  const view = (width: number) => <MouseProvider><Station width={width}/></MouseProvider>;
+  const ui = render(view(90));
+  const tick = () => new Promise(resolve => setTimeout(resolve, 35));
+  const lines = () => Bun.stripANSI(ui.lastFrame() || "").split("\n");
+  async function click(label: string) {
+    const rows = lines();
+    const y = rows.findIndex(line => line.includes(label));
+    expect(y).toBeGreaterThan(-1);
+    const x = rows[y].indexOf(label) + 2;
+    ui.stdin.write(`\x1b[<0;${x};${y+1}M\x1b[<0;${x};${y+1}m`);
+    await tick();
+  }
+  try {
+    for (let i = 0; i < 25 && !lines().some(line => line.includes("r Refresh")); i++) await tick();
+    const header = lines().find(line => line.includes("Watcher station"));
+    expect(header).toMatch(/Watcher station\s{3,}b Codex  Connect wolfSSL Jenkins  r Refresh  │$/);
+    await click("b Codex");
+    await click("Connect wolfSSL Jenkins");
+    await click("r Refresh");
+    expect(command.mock.calls.map(([args]) => args)).toEqual([["backend","claude"],["jenkins-connect"],["refresh"]]);
+    ui.rerender(view(44));
+    await tick();
+    expect(lines().some(line => line.includes("Watcher station"))).toBe(true);
+    await click("Connect wolfSSL Jenkins");
+    expect(command).toHaveBeenLastCalledWith(["jenkins-connect"]);
+    ui.rerender(view(90));
+    await tick();
+    await click(pr.pr);
+    expect(browser).toHaveBeenCalledWith("https://github.com/wolfssl/test/pull/7");
+    expect(lines().some(line => line.includes("Watcher station"))).toBe(true);
+    await click(pr.title);
+    await click(pr.title);
+    const reportHeader = lines().find(line => line.includes("s Agent sessions"));
+    expect(reportHeader).toMatch(/wolfssl\/test#7\s{3,}o Open PR  s Agent sessions  c Copy CI  Back  │$/);
+    await click("o Open PR");
+    expect(browser).toHaveBeenCalledTimes(2);
+    expect(browser).toHaveBeenLastCalledWith("https://github.com/wolfssl/test/pull/7");
+    await click("c Copy CI");
+    expect(command).toHaveBeenLastCalledWith(["report", pr.pr, "--copy"]);
+    ui.rerender(view(40));
+    await tick();
+    expect(lines().some(line => line.includes(pr.pr))).toBe(true);
+    await click("s Agent sessions");
+    expect(lines().some(line => line.includes("No recorded sessions"))).toBe(true);
+    await click("Back");
+    expect(lines().some(line => line.includes("s Agent sessions"))).toBe(true);
+    await click("Back");
+    expect(lines().some(line => line.includes("Watcher station"))).toBe(true);
+  } finally {
+    ui.unmount();
+    state.mockRestore();
+    command.mockRestore();
+    browser.mockRestore();
+  }
 });

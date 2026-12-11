@@ -19,6 +19,11 @@ export interface Pr {
 
 export function prKey(pr: Pr): string { return `${pr.repo}#${pr.number}`; }
 
+export function prUrlFromKey(key: string): string | undefined {
+  const match = /^([\w.-]+\/[\w.-]+)#([1-9]\d*)$/.exec(key);
+  return match && Number.isSafeInteger(Number(match[2])) ? `https://github.com/${match[1]}/pull/${match[2]}` : undefined;
+}
+
 export type GithubActivityKind = "opened" | "reviewed" | "merged" | "closed" | "reopened";
 
 export interface GithubActivity {

@@ -1,18 +1,20 @@
-import { useBindings as useInput, MouseBox, Button, useMouseNavigation } from "../mouse.tsx";
+import { useBindings as useInput, MouseBox, useMouseNavigation } from "../mouse.tsx";
 import { useEffect, useRef, useState } from "react";
-import { Box, Text } from "ink";
-import { prKey, type Pr } from "../../core/github/types.ts";
+import { Text } from "ink";
+import { prKey, prUrlFromKey, type Pr } from "../../core/github/types.ts";
 import { watcherAvailable, watcherCommand, watcherState } from "../../services/top.ts";
 import { wrapSegments } from "../editor.ts";
 import { usePoll } from "../usePoll.ts";
 import { useTheme } from "../useTheme.tsx";
 import { openUrl } from "../../platform/opener.ts";
+import { WatcherToolbar } from "./WatcherToolbar.tsx";
+import { TabButton } from "./TabBar.tsx";
 import { Prompt } from "./Prompt.tsx";
 import { WorkerSessions, useWorkerClock } from "./WorkerSessions.tsx";
 import { investigation, diagnosis, safe, stamp, WatchStation } from "./WatchStation.tsx";
 
 type PromptFor = { limit: true } | { pr: string };
-interface Report { title: string; body: string; pr?: string; sha?: string }
+interface Report { title: string; body: string; pr?: string; sha?: string; action?: "sessions" | "copy" | "open" }
 
 export function usePrWatcher(active: boolean, currentKey: string, width: number, height: number, prs: Pr[],
   mode: "prs" | "station", switchView: () => void) {
@@ -27,6 +29,7 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
   const [offset, setOffset] = useState(0);
   const [prompt, setPrompt] = useState<PromptFor>();
   const [operation, setOperation] = useState("");
+  const [stationAction, setStationAction] = useState("");
   const busy = !!operation;
   const [notice, setNotice] = useState("");
   const flight = useRef(false);
@@ -61,6 +64,7 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
 
   const run = async (args: string[], done: (output: string) => void) => {
     if (flight.current) return;
+    if (station) setStationAction(args[0]);
     flight.current = true; setOperation(args[0]); setNotice("");
     const seq = ++request.current;
     try {
@@ -83,6 +87,7 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
   });
   const lastReport = useRef<Report | undefined>(undefined);
   const reportKey = report?.pr;
+  const reportUrl = report && prUrlFromKey(report.pr ?? report.title);
   const reportHead = detail?.sha;
   const findings = JSON.stringify(detail?.findings ?? []);
   useEffect(() => {
@@ -114,13 +119,20 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
   useInput((input, key) => {
     if (prompt || showWorkers) return;
     if (input === "s" && config && (station || report)) {
+      if (report) setReport({...report, action:"sessions"});
       setWorkerFocus(report?.pr || ""); setShowWorkers(true); return;
     }
     if (report) {
       if (key.upArrow || input === "k") scroll(-1);
       else if (key.downArrow || input === "j") scroll(1);
       else if (key.escape) closeReport();
-      else if (input === "c" && !key.ctrl && available) copyCi(report.title, report.sha);
+      else if (input === "o" && reportUrl) {
+        setReport({...report, action:"open"});
+        openUrl(reportUrl);
+      } else if (input === "c" && !key.ctrl && available) {
+        setReport({...report, action:"copy"});
+        copyCi(report.title, report.sha);
+      }
       return;
     }
     if (station && input === "b" && config) {
@@ -158,14 +170,16 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
       (config.last_poll && watched.size ? ` · full poll ${stamp(config.last_poll)}` : "") + (station ? "" : "   Open Watcher") :
     available ? watcher.error || "Loading PR watcher…" : "Install Python 3.9+ to use the PR watcher."}</Text></MouseBox>;
   const overlay = showWorkers && config ? <WorkerSessions active={active} runs={(config.worker_runs ?? []).filter(r => !workerFocus || r.pr === workerFocus)} focus={workerFocus} onCopy={copyCi} height={height} width={width} onClose={() => setShowWorkers(false)}/> : (station && config) || report ? <>
-    {station && config && <WatchStation snapshot={config} onConnect={connectJenkins} refreshing={operation === "refresh"} height={height} width={width} initialPr={currentKey} titles={titles} hidden={!!report}
+    {station && config && <WatchStation snapshot={config} selectedAction={stationAction} onConnect={connectJenkins} refreshing={operation === "refresh"} height={height} width={width} initialPr={currentKey} titles={titles} hidden={!!report}
       active={active && !report && !prompt} onReport={openReport} onRemove={(pr) => configure(["unwatch", pr])}
       onCopy={copyCi} onEvent={showEvent} />}
     {report && <MouseBox onScroll={prompt ? undefined : scroll} flexDirection="column" borderStyle="round" borderColor={c.border} paddingX={1} flexGrow={1}>
-      <Box justifyContent="space-between"><Text bold color={c.accentHi} wrap="truncate">{safe(report.title)}</Text>
-        <Button shortcut={!prompt ? "s" : undefined} color={c.accentHi}>[s Agent sessions]</Button>
-        <Button color={c.accentHi} onClick={prompt ? undefined : () => copyCi(report.title, report.sha)}>[c Copy CI]</Button>
-        <Button onClick={prompt ? undefined : closeReport} color={c.accentHi}>[Back]</Button></Box>
+      <WatcherToolbar title={safe(report.title)}>
+        {reportUrl && <TabButton label="o Open PR" selected={report.action === "open"} shortcut={active && !prompt ? "o" : undefined} />}
+        <TabButton label="s Agent sessions" selected={report.action === "sessions"} shortcut={active && !prompt ? "s" : undefined} />
+        <TabButton label="c Copy CI" selected={report.action === "copy"} shortcut={active && !prompt ? "c" : undefined} />
+        <TabButton label="Back" selected={false} onClick={active && !prompt ? closeReport : undefined} />
+      </WatcherToolbar>
       {lines.slice(offset, offset + room).map(({ row, start, end }, i) => {
         const line = scrollText[row];
         const url = line.match(/https?:\/\/[^\s<>]+/i)?.[0];

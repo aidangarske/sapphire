@@ -6,7 +6,7 @@ import type { ThemeTokens } from "../theme.ts";
 interface PrGroup { repo: string; list: Pr[] }
 export type PrListRow = { kind: "header"; repo: string; count: number } | { kind: "pr"; pr: Pr };
 
-export function groupPrs(prs: Pr[]): PrListRow[] {
+export function groupPrs(prs: Pr[], collapsed?: ReadonlySet<string>): PrListRow[] {
   const groups = new Map<string, PrGroup>();
   for (const p of prs) {
     const key = p.repo.toLowerCase();
@@ -17,6 +17,7 @@ export function groupPrs(prs: Pr[]): PrListRow[] {
   const rows: PrListRow[] = [];
   for (const group of [...groups.values()].sort((a,b) => a.repo.localeCompare(b.repo))) {
     rows.push({ kind: "header", repo: group.repo, count: group.list.length });
+    if (collapsed?.has(group.repo.toLowerCase())) continue;
     for (const pr of group.list.sort((a, b) => b.updated_at.localeCompare(a.updated_at))) rows.push({ kind: "pr", pr });
   }
   return rows;

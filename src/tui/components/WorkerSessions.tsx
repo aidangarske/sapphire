@@ -1,6 +1,8 @@
-import { Box, Text } from "ink";
+import { Text } from "ink";
 import { useEffect, useState } from "react";
 import type { WorkerRun } from "../../services/top.ts";
+import { TabButton } from "./TabBar.tsx";
+import { WatcherToolbar } from "./WatcherToolbar.tsx";
 import { wrapSegments } from "../editor.ts";
 import { Button, MouseBox, useBindings, useMouseNavigation } from "../mouse.tsx";
 import { useListWindow } from "../useListWindow.ts";
@@ -60,8 +62,9 @@ export function WorkerSessions({runs, focus, height, width, active, onCopy, onCl
     else if (!detail && runs[index] && (key.return || key.rightArrow)) enter(runs[index].id);
   }, {isActive: active});
   return <MouseBox flexDirection="column" flexGrow={1} borderStyle="round" borderColor={theme.border} onScroll={active ? move : undefined}>
-    <Box justifyContent="space-between"><Text bold color={theme.accentHi}>Agent sessions</Text>
-      <Button color={theme.accentHi} onClick={active ? back : undefined}>[Back]</Button></Box>
+    <WatcherToolbar title="Agent sessions">
+      <TabButton label="Back" selected={false} onClick={active ? back : undefined} />
+    </WatcherToolbar>
     {detail ? wrapped.slice(offset, offset + room).map((s, i) => <Text key={i}>{s || " "}</Text>) :
       detailId ? <Text>Session is outside the recent history.</Text> :
       !runs.length ? <Text>No recorded sessions{focus ? ` for ${focus}` : ""} yet. The next worker run will appear here.</Text> :

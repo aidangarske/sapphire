@@ -36,7 +36,7 @@ describe("TUI smoke", () => {
 
   it("renders the PR screen chrome without a network call", () => {
     const { lastFrame } = mount(
-      <PrScreen onWatcher={noop} panel={{ prs: [], prStatus: "", refreshSessions: noop, sessions: [], conversations: new Map(), conversationsLoaded: true, sessionsLoaded: true, sessionError: "", refresh: noop }}
+      <PrScreen collapsedRepos={new Set()} onCollapseRepo={noop} onWatcher={noop} panel={{ prs: [], prStatus: "", refreshSessions: noop, sessions: [], conversations: new Map(), conversationsLoaded: true, sessionsLoaded: true, sessionError: "", refresh: noop }}
         width={120} active={false} height={20} setHints={noop} toast={noop} />,
     );
     const out = lastFrame() ?? "";

@@ -73,7 +73,8 @@ function inCat(p: Pr, cat: Cat): boolean {
   }
 }
 
-export function PrScreen({ active, height, width, setHints, toast, panel, initialKey = "", onBack, onWatcher, onSessions }: {
+export function PrScreen({ active, height, width, setHints, toast, panel, initialKey = "", onBack, onWatcher, onSessions, collapsedRepos, onCollapseRepo }: {
+  collapsedRepos: ReadonlySet<string>; onCollapseRepo: (repo: string, collapsed: boolean) => void;
   active: boolean; height: number; width: number;
   setHints: (h: string) => void; toast: (t: string) => void;
   onSessions?: (key: string) => void; panel: PrPanel; initialKey?: string; onBack?: () => void; onWatcher: (key: string) => void;
@@ -84,23 +85,38 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
   const [cat, setCat] = useState<Cat>("all");
   const [selected, setSelected] = useState(initialKey);
   const filtered = useMemo(() => prs.filter((p) => inCat(p, cat)), [prs, cat]);
-  const items = useMemo(() => groupPrs(filtered), [filtered]);
-  const ordered = useMemo(() => items.flatMap((row) => row.kind === "pr" ? [row.pr] : []), [items]);
-  const selIdx = Math.max(0, ordered.findIndex((p) => prKey(p).toLowerCase() === selected.toLowerCase()));
-  const current = ordered[selIdx];
+  // A jump from Top or Watcher reveals the destination even on a fresh PRs tab.
+  useEffect(() => {
+    if (initialKey) {
+      onCollapseRepo(initialKey.split("#")[0], false);
+      setSelected(initialKey);
+    }
+  }, [initialKey, onCollapseRepo]);
+  const items = useMemo(() => groupPrs(filtered, collapsedRepos), [filtered, collapsedRepos]);
+  const key = selected.toLowerCase();
+  const selectedIndex = items.findIndex(row => rowKey(row).toLowerCase() === key);
+  const selIdx = selectedIndex >= 0 ? selectedIndex : Math.max(0,
+    items.findIndex(row => row.kind === "header" && row.repo.toLowerCase() === key.split("#")[0]));
+  const focused = items[selIdx];
+  const heading = focused?.kind === "header" ? focused : undefined;
+  const current = focused?.kind === "pr" ? focused.pr : undefined;
   const focusKey = current ? prKey(current) : "";
   const watcher = usePrWatcher(active, focusKey, width, height, prs, "prs", () => onWatcher(focusKey));
   const openSessions = (key: string) => {
     if (panel.conversations.get(key.toLowerCase())?.length) onSessions?.(key);
     else toast(panel.conversationsLoaded ? "No linked local conversation for " + key : "Checking local conversations…");
   };
+  const toggleRepo = (repo: string) => {
+    setSelected(repo);
+    onCollapseRepo(repo, !collapsedRepos.has(repo.toLowerCase()));
+  };
   const move = (n: number) => {
-    if (ordered.length) setSelected(prKey(ordered[(selIdx + n % ordered.length + ordered.length) % ordered.length]));
+    if (items.length) setSelected(rowKey(items[(selIdx + n + items.length) % items.length]));
   };
   useMouseNavigation({forward: current ? () => openUrl(current.url) : undefined}, 1, active && !watcher.modal);
   useEffect(() => {
-    if (active) setHints(watcher.modal ? watcher.hints : onBack ? "sessionPrs" : "prs");
-  }, [active, watcher.modal, watcher.hints, setHints, onBack]);
+    if (active) setHints(watcher.modal ? watcher.hints : heading ? "prGroup" : onBack ? "sessionPrs" : "prs");
+  }, [active, watcher.modal, watcher.hints, setHints, onBack, heading]);
 
   useInput(
     (input, key) => {
@@ -121,6 +137,8 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
           setCat(hit.id);
           setSelected("");
         }
+      } else if ((key.return || input === " ") && heading) {
+        toggleRepo(heading.repo);
       } else if (key.return && current) {
         openUrl(current.url);
         toast("opened in browser");
@@ -131,8 +149,7 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
   );
 
   const rows = Math.max(1, height - 6);
-  const focusItem = items.findIndex((it) => it.kind === "pr" && prKey(it.pr) === focusKey);
-  const {start, scroll} = useListWindow(items.length, Math.max(0, focusItem), rows);
+  const {start, scroll} = useListWindow(items.length, selIdx, rows);
   const shown = items.slice(start, start + rows);
 
   return (
@@ -155,20 +172,29 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
       </Box>
       <MouseBox onScroll={watcher.modal ? undefined : (d) => {
         scroll(d);
-        if (ordered.length) setSelected(prKey(ordered[Math.max(0, Math.min(selIdx + d, ordered.length - 1))]));
+        if (items.length) setSelected(rowKey(items[Math.max(0, Math.min(selIdx + d, items.length - 1))]));
       }} flexDirection="column" borderStyle="round" borderColor={c.border} paddingX={1} flexGrow={1}>
-        {ordered.length === 0 ? (
+        {items.length === 0 ? (
           <Text color={c.muted}>{status || "no PRs in this category"}</Text>
         ) : (
           shown.map((row) => {
-            const key = row.kind === "pr" ? prKey(row.pr) : "";
+            if (row.kind === "header") {
+              const open = !collapsedRepos.has(row.repo.toLowerCase());
+              const selected = row === focused;
+              return <MouseBox key={row.repo} onClick={watcher.modal ? undefined : () => toggleRepo(row.repo)}>
+                <Text bold color={c.accent} backgroundColor={selected ? c.bg3 : undefined} wrap="truncate">
+                  {selected ? "› " : "  "}{open ? "▾ " : "▸ "}{row.repo} ({row.count})
+                </Text>
+              </MouseBox>;
+            }
+            const key = prKey(row.pr);
             const matches = panel.conversations.get(key.toLowerCase()) ?? [];
             const first = matches[0];
             const badge = first && `[${first.evidence === "Matching checkout" ? "~" : ""}${first.session.provider} ${first.session.id.slice(0, 8)}${matches.length > 1 ? " +" + (matches.length - 1) : ""}]`;
-            return <PrRow sessionBadge={badge} onSession={() => openSessions(key)} key={rowKey(row)} row={row} c={c} selected={!!key && key === focusKey}
+            return <PrRow sessionBadge={badge} onSession={() => openSessions(key)} key={rowKey(row)} row={row} c={c} selected={row === focused}
               watched={watcher.watched.has(key.toLowerCase())}
-              onToggle={key && watcher.toggle && !watcher.modal ? () => { setSelected(key); watcher.toggle?.(key); } : undefined}
-              onClick={row.kind === "pr" && !watcher.modal ? (double) => { setSelected(key); if (double) openUrl(row.pr.url); } : undefined} />;
+              onToggle={watcher.toggle && !watcher.modal ? () => { setSelected(key); watcher.toggle?.(key); } : undefined}
+              onClick={!watcher.modal ? (double) => { setSelected(key); if (double) openUrl(row.pr.url); } : undefined} />;
           })
         )}
       </MouseBox>

@@ -45,6 +45,8 @@ it("opens a PR badge by mouse, chooses a saved session, copies resume, and retur
   const send = async (input: string) => {ui.stdin.write(input); await settle();};
   try {
     await settle();
+    expect(ui.lastFrame()).toContain("▾ Org/R (1)");
+    expect(ui.lastFrame()).toContain(pr.title);
     const lines = ui.lastFrame()!.split("\n");
     const y = lines.findIndex(line => line.includes("[Claude 12345678 +1]"));
     expect(y).toBeGreaterThan(-1);
@@ -71,5 +73,57 @@ it("opens a PR badge by mouse, chooses a saved session, copies resume, and retur
     ui.unmount();
     for (const s of spies) s.mockRestore();
     copy.mockRestore();
+  }
+});
+
+it("toggles repo headings independently and keeps the open groups across a refresh and tab switch", async () => {
+  const other = {...pr, repo:"Org/Tools", title:"Build tools"};
+  const list = [pr, other];
+  const fetch = spyOn(prs, "fetchPrs").mockResolvedValue(list);
+  const spies = [fetch, spyOn(prs, "cachedPrs").mockReturnValue(list),
+    spyOn(top, "liveSessions").mockResolvedValue({sessions:[], sessionPrs:[], errors:[]}),
+    spyOn(origins, "savedConversations").mockResolvedValue([])];
+  const ui = render(<App ws={resolve("fixtures/demo")} suspendAndEdit={async () => {}}/>);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 40));
+  const send = async (input: string) => { ui.stdin.write(input); await settle(); };
+  async function clickHeading(label: string) {
+    const lines = ui.lastFrame()!.split("\n");
+    const row = lines.findIndex(line => line.includes(label));
+    expect(row).toBeGreaterThan(-1);
+    const x = lines[row].indexOf(label) + 1;
+    await send(`\x1b[<0;${x};${row+1}M\x1b[<0;${x};${row+1}m`);
+  }
+  try {
+    await settle();
+    expect(ui.lastFrame()).toContain("› ▾ Org/R (1)");
+    expect(ui.lastFrame()).toContain("▾ Org/Tools (1)");
+    expect(ui.lastFrame()).toContain("Build tools");
+    expect(ui.lastFrame()).toContain("Fix CI");
+    await clickHeading("Org/Tools (1)");
+    expect(ui.lastFrame()).toContain("› ▸ Org/Tools (1)");
+    expect(ui.lastFrame()).not.toContain("Build tools");
+    expect(ui.lastFrame()).toContain("Fix CI");
+    await send(" ");
+    expect(ui.lastFrame()).toContain("Build tools");
+    await clickHeading("Org/Tools (1)");
+    fetch.mockResolvedValue([...list, {...pr, number:8, title:"Another change"},
+      {...pr, repo:"Org/New", title:"New repo change"}]);
+    await send("r");
+    expect(ui.lastFrame()).toContain("▾ Org/R (2)");
+    expect(ui.lastFrame()).toContain("Another change");
+    expect(ui.lastFrame()).toContain("New repo change");
+    await send("3");
+    await send("1");
+    expect(ui.lastFrame()).toContain("▾ Org/R (2)");
+    expect(ui.lastFrame()).toContain("▸ Org/Tools (1)");
+    await clickHeading("Org/R (2)");
+    expect(ui.lastFrame()).toContain("▸ Org/R (2)");
+    await send("\r");
+    expect(ui.lastFrame()).toContain("Another change");
+    await send("\r");
+    expect(ui.lastFrame()).not.toContain("Another change");
+  } finally {
+    ui.unmount();
+    for (const spy of spies) spy.mockRestore();
   }
 });

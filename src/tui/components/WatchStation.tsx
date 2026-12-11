@@ -1,10 +1,14 @@
-import { useBindings as useInput, MouseBox, Button, useMouseNavigation } from "../mouse.tsx";
+import { useBindings as useInput, MouseBox, useMouseNavigation } from "../mouse.tsx";
 import { useMemo, useState } from "react";
 import { Box, Text } from "ink";
 import { useListWindow } from "../useListWindow.ts";
 import { wrapSegments } from "../editor.ts";
+import { prUrlFromKey } from "../../core/github/types.ts";
+import { openUrl } from "../../platform/opener.ts";
 import type { CiFinding, Notice, RetryRun, WatchedPr, Watcher } from "../../services/top.ts";
 import { workerTiming, useWorkerClock } from "./WorkerSessions.tsx";
+import { WatcherToolbar } from "./WatcherToolbar.tsx";
+import { TabButton } from "./TabBar.tsx";
 import { useTheme } from "../useTheme.tsx";
 
 export function stamp(ts: number) {
@@ -133,12 +137,20 @@ export function activityRows(events: Notice[]) {
   return rows;
 }
 
+const jenkinsLabels = {
+  connected: "wolfSSL Jenkins connected",
+  connecting: "Jenkins sign-in open",
+  unavailable: "Reconnect Jenkins",
+  signin: "Connect wolfSSL Jenkins",
+} satisfies Record<NonNullable<Watcher["jenkins_connection"]>, string>;
+
 type Props = {
+  selectedAction?: string;
   snapshot: Watcher; onConnect?: () => void; refreshing?: boolean; height: number; width: number; initialPr?: string; active: boolean; hidden: boolean; titles: Map<string,string>;
   onReport: (pr: string) => void; onEvent: (title: string, body: string, sha?: string) => void;
   onCopy: (pr: string, sha?: string) => void; onRemove: (pr: string) => void;
 };
-export function WatchStation({ snapshot, onConnect, refreshing, height, width, initialPr = "", active, hidden, titles, onReport, onEvent, onCopy, onRemove }: Props) {
+export function WatchStation({ snapshot, onConnect, refreshing, selectedAction, height, width, initialPr = "", active, hidden, titles, onReport, onEvent, onCopy, onRemove }: Props) {
   const c = useTheme();
   const [feed, setFeed] = useState(false);
   const [key, setKey] = useState(initialPr.toLowerCase());
@@ -189,22 +201,24 @@ export function WatchStation({ snapshot, onConnect, refreshing, height, width, i
     else if (k.return) {
       openSelected();
     } else if (input === "w" && !feed && pr) onRemove(pr.pr);
-    else if (input === "c" && !k.ctrl) {
+    else if (input === "o") {
+      const url = prUrlFromKey((feed ? event?.pr : pr?.pr) ?? "");
+      if (url) openUrl(url);
+    } else if (input === "c" && !k.ctrl) {
       const target = feed ? event?.pr : pr?.pr;
       if (target) onCopy(target, feed ? event?.sha : undefined);
     }
   }, { isActive: active });
   if (hidden) return null;
   return <Box flexDirection="column" borderStyle="round" borderColor={c.border} paddingX={1} flexGrow={1}>
-    <Box justifyContent="space-between">
-      <Text bold color={c.accentHi}>Watcher station</Text>
-      <Button shortcut={active ? "b" : undefined} color={c.accentHi}>[b {snapshot.backend === "claude" ? "Claude" : "Codex"}]</Button>
-      {snapshot.jenkins_connection && <Button color={c.accentHi} onClick={active ? onConnect : undefined}>
-        {snapshot.jenkins_connection === "connected" ? "[wolfSSL Jenkins connected]" : snapshot.jenkins_connection === "connecting" ?
-          "[Jenkins sign-in open]" : snapshot.jenkins_connection === "unavailable" ? "[Reconnect Jenkins]" : "[Connect wolfSSL Jenkins]"}
-      </Button>}
-      <Button shortcut={active ? "r" : undefined} bold color={c.accentHi}>{refreshing ? "Refreshing…" : "[r Refresh]"}</Button>
-    </Box>
+    <WatcherToolbar title="Watcher station">
+      <TabButton label={snapshot.backend === "claude" ? "b Claude" : "b Codex"}
+        selected={selectedAction === "backend"} shortcut={active ? "b" : undefined} />
+      {snapshot.jenkins_connection && <TabButton selected={selectedAction === "jenkins-connect"}
+        onClick={active ? onConnect : undefined} label={jenkinsLabels[snapshot.jenkins_connection]} />}
+      <TabButton label={refreshing ? "Refreshing…" : "r Refresh"} selected={selectedAction === "refresh"}
+        shortcut={active ? "r" : undefined} />
+    </WatcherToolbar>
     <Text wrap="truncate" color={c.text}>{retrySummary(snapshot.retry_totals)}</Text>
     <MouseBox flexDirection="column" onScroll={active ? (d) => { setFeed(false); scrollPrs(d); move(d, false); } : undefined}>
     <MouseBox onClick={active ? () => setFeed(false) : undefined}><Text bold color={feed ? c.muted : c.accentHi}>Watchlist ({prs.length}){prs.length ? snapshot.enabled ? ` · Monitoring · ${snapshot.backend === "claude" ? "Claude" : "Codex"} reviews new failures` : " · Monitoring paused" : ""}</Text></MouseBox>
@@ -212,11 +226,19 @@ export function WatchStation({ snapshot, onConnect, refreshing, height, width, i
     {sorted.slice(ps, ps + listRows).map((p, i) => {
       const focused = !feed && ps + i === index;
       const label = watchLabel(p, retries);
-      return <MouseBox key={p.pr} flexDirection="column" onClick={active ? ({double}) => { setFeed(false); setKey(p.pr); if (double) onReport(p.pr); } : undefined}><Text backgroundColor={focused ? c.bg3 : undefined} wrap="truncate">
-        {focused ? "› " : "  "}<Text color={c.accent}>{p.pr}</Text>{"   "}
-        <Text color={label === "SUCCESS" ? c.ok : p.error || label === "FAILURE" ? c.bad : c.warn}>{label}</Text>
-        {"   "}{safe(p.title || titles.get(p.pr) || "")}
-      </Text></MouseBox>;
+      const url = prUrlFromKey(p.pr);
+      const bg = focused ? c.bg3 : undefined;
+      const select = () => { setFeed(false); setKey(p.pr); };
+      return <MouseBox key={p.pr} onClick={active ? ({double}) => { select(); if (double) onReport(p.pr); } : undefined}>
+        <Text backgroundColor={bg}>{focused ? "› " : "  "}</Text>
+        <MouseBox flexShrink={0} maxWidth="70%" onClick={active && url ? ({double}) => { select(); if (!double) openUrl(url); } : undefined}>
+          <Text color={c.accent} backgroundColor={bg} underline={!!url} wrap="truncate">{p.pr}</Text>
+        </MouseBox>
+        <Text backgroundColor={bg} wrap="truncate">{"   "}
+          <Text color={label === "SUCCESS" ? c.ok : p.error || label === "FAILURE" ? c.bad : c.warn}>{label}</Text>
+          {"   "}{safe(p.title || titles.get(p.pr) || "")}
+        </Text>
+      </MouseBox>;
     })}
     </MouseBox>
     {summary && pr && <MouseBox flexDirection="column" onClick={active ? () => onReport(pr.pr) : undefined}>
