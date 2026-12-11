@@ -4,6 +4,7 @@ import { readTextIfExists, writeText } from "./fs.ts";
 export interface GlobalConfig {
   theme: string;
   mouse: boolean;
+  auto_update: "always" | "ask" | "never";
   defaultWorkspace?: string;
   recentWorkspaces: string[];
 }
@@ -11,6 +12,7 @@ export interface GlobalConfig {
 const DEFAULTS: GlobalConfig = {
   theme: "sapphire",
   mouse: true,
+  auto_update: "always",
   recentWorkspaces: [],
 };
 

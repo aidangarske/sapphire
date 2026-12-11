@@ -17,7 +17,11 @@ gh auth login
 sapphire
 ```
 
-Run `sapphire update` to upgrade. You can also [download a binary](https://github.com/aidangarske/sapphire/releases/latest) or [get the GitHub CLI](https://cli.github.com/).
+**Already have Sapphire?** Run `sapphire update --main` once. After that, `sapphire --update` installs the latest commit from `main` in place. Your workspace and watchlist stay where they are.
+
+Sapphire checks for updates when you open the dashboard, at most once every 15 minutes. To ask first or skip automatic updates, run `sapphire config set auto_update ask` or `sapphire config set auto_update never`. Use `sapphire --update --check` to check immediately.
+
+With a signed-in GitHub CLI, the installer downloads the build for your machine when available. Otherwise it builds that commit with Bun. Use `sapphire --update --release` to follow tagged releases.
 
 ## Around the app
 
@@ -41,7 +45,7 @@ sapphire watcher backend claude
 sapphire watcher backend codex
 ```
 
-Only PRs you select with `w` are monitored. The watcher groups related failures, diagnoses them with the selected backend, and applies your retry limit. Green PRs leave the watchlist. Press `l` to change the limit, or set it to zero for reports only. Jenkins retests are manual.
+Only PRs you select with `w` are monitored. The watcher groups related failures, diagnoses them with the selected backend, and applies your retry limit. Passing PRs stay on your watchlist until you remove them with `w`. Press `l` to change the limit, or set it to zero for reports only. Jenkins retests are manual.
 
 For a script or an SSH session, try `sapphire watcher status --json`, `sapphire pr --json`, or `sapphire note ls`. [Watcher setup](docs/watcher.md) covers headless use and optional Jenkins access.
 

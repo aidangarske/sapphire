@@ -14,6 +14,11 @@ function set(cfg: GlobalConfig, key: string, val: string): void {
     cfg.theme = val;
     return;
   }
+  if (key === "auto_update") {
+    if (val !== "always" && val !== "ask" && val !== "never") throw new Error("auto_update must be always, ask or never");
+    cfg.auto_update = val;
+    return;
+  }
   if (key === "mouse") {
     cfg.mouse = bool ?? false;
     return;
@@ -29,7 +34,7 @@ export function configCommand(sub: string, args: ParsedArgs): void {
     case "":
     case "list": {
       ok(cfg, (r) =>
-        Object.entries({ theme: r.theme, mouse: r.mouse })
+        Object.entries({ theme: r.theme, mouse: r.mouse, auto_update: r.auto_update })
           .map(([k, v]) => `${k} = ${v}`)
           .join("\n"),
       );

@@ -23,7 +23,7 @@ usage:
   sapphire watch [--interval 60] [--once]
   sapphire workspace [which|init <path>|use <path>|list]
   sapphire config [list|get <k>|set <k> <v>] | theme [name]
-  sapphire update [--main] [--check]   upgrade this binary in place
+  sapphire --update [--check]      update this installation from main
 
 global flags:
   -w, --workspace <path>   use this workspace
@@ -32,7 +32,8 @@ global flags:
   -V, --version            show version
 
 update flags:
-  --main                   track the latest main commit instead of the last release
+  --main                   track main (default)
+  --release                install the latest tagged release
   --check                  report whether an update is available, change nothing
   --force                  reinstall even when already up to date`;
 

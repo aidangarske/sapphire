@@ -8,6 +8,13 @@ const wantsTui =
   argv.length === 0 || first === "tui" || first === "-i" || first === "--interactive";
 
 if (wantsTui) {
+  const { startupUpdate } = await import("./cli/commands/update.ts");
+  if (await startupUpdate()) {
+    const child = Bun.spawn([process.execPath, ...argv], {
+      env: {...process.env, SAPPHIRE_SKIP_UPDATE_CHECK:"1"}, stdin:"inherit", stdout:"inherit", stderr:"inherit",
+    });
+    process.exit(await child.exited);
+  }
   const { launchTui } = await import("./tui/main.tsx");
   await launchTui();
 } else {
