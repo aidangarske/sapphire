@@ -176,11 +176,12 @@ PUBLISH=""
 
 # Existing Mac router LaunchAgents call this managed entry point. Forward them
 # to the same backend and watcher version used by the new TUI.
-if [ "$OS" = macos ] && [ -f "$HOME/.local/share/claude-pr-router/.managed" ] && "$DEST" watcher backend >/dev/null 2>&1; then
+if [ "$OS" = macos ] && [ -f "$HOME/.local/share/claude-pr-router/.managed" ]; then
   launcher="$HOME/.local/bin/pr-watcher"
   old_worker="$HOME/.local/share/claude-pr-router/scripts/pr-watcher"
-  if { [ -L "$launcher" ] && [ "$(readlink "$launcher")" = "$old_worker" ]; } ||
-     { [ -f "$launcher" ] && [ ! -L "$launcher" ] && head -n 2 "$launcher" | grep -qx '# Sapphire managed watcher launcher'; }; then
+  # Migrate the legacy symlink once. An existing Sapphire launcher already
+  # points to its installation, which may be different from this one.
+  if [ -L "$launcher" ] && [ "$(readlink "$launcher")" = "$old_worker" ] && "$DEST" watcher backend >/dev/null 2>&1; then
     shim="$(mktemp "$HOME/.local/bin/.sapphire-watcher.XXXXXX")"
     printf '#!/usr/bin/env bash\n# Sapphire managed watcher launcher\nexec %q watcher "$@"\n' "$(cd "$DEST_DIR" && pwd)/$NAME" > "$shim"
     chmod 700 "$shim"
