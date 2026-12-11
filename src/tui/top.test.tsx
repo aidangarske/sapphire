@@ -9,7 +9,7 @@ import { TopScreen } from "./screens/TopScreen.tsx";
 import { codexOwners, relatedPrs, panelPrs, type Session } from "../services/top.ts";
 import { prKey, type Pr } from "../core/github/types.ts";
 import { groupPrs } from "./components/PrList.tsx";
-import { parsePanelGraph, linkedPrQuery, parseLinkedGraph } from "../core/github/query.ts";
+import { prMembership, parseCatalog, linkedPrQuery, parseLinkedGraph } from "../core/github/query.ts";
 
 describe("Top", () => {
   it("lists only Codex-held thread files and ignores other descriptors", () => {
@@ -45,9 +45,13 @@ describe("Top", () => {
     const node = { repository: { nameWithOwner: "Org/R" }, number: 1, title: "First", url: pr.url, isDraft: true,
       headRefName: "fix", headRepository: { nameWithOwner: "Alice/R" }, reviewDecision: "CHANGES_REQUESTED",
       mergeable: "CONFLICTING", commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } };
-    const page = (n: typeof node) => ({ data: { viewer: { pullRequests: { nodes: [n] } },
-      assigned: { nodes: [node] }, review: { nodes: [node] } } });
-    const all = parsePanelGraph([page(node), page({ ...node, number: 2, url: pr.url + "2" })]);
+    const page = (id: string) => ({ data: { viewer: { pullRequests: { nodes: [{id}] } },
+      assigned: { nodes: [{id: "one"}] }, review: { nodes: [{id: "one"}] } } });
+    const membership = prMembership([page("one"), page("two"), page("closed")]);
+    expect([...membership.keys()]).toEqual(["one", "two", "closed"]);
+    const all = parseCatalog([{...node, id: "one", state: "OPEN"},
+      {...node, id: "two", state: "OPEN", number: 2, url: pr.url + "2"}, null,
+      {...node, id: "closed", state: "MERGED"}], membership);
     expect(all.map(prKey)).toEqual(["Org/R#1", "Org/R#2"]);
     expect(all[0]).toMatchObject({ authored: true, assigned: true, review_requested_of_me: true, branch: "fix",
       headRepo: "alice/r", ci: "passing", draft: true, conflict: true, review: "changes_requested" });
@@ -103,7 +107,7 @@ describe("Top", () => {
     let sessionId = "", opened = "";
     const props = { watched: new Set(["org/r#1"]), width: 110, height: 20, active: true, setHints: () => {},
       panel: { prs: [pr, { ...pr, repo: "Other/R", headRepo: "other/r", title: "Unrelated change" }],
-        prStatus: "", refreshSessions: () => {}, sessions: [{ ...session, id: "local", provider: "Codex" as const, name: "Local note", branch: "", repos: [] }, session], sessionsLoaded: true, sessionError: "", refresh: () => {} },
+        prStatus: "", refreshSessions: () => {}, sessions: [{ ...session, id: "local", provider: "Codex" as const, name: "Local note", branch: "", repos: [] }, session], conversations: new Map([["org/r#1", [{ session, evidence: "Matching checkout" as const, live: true }]]]), conversationsLoaded: true, sessionsLoaded: true, sessionError: "", refresh: () => {} },
       onSession: (id: string) => { sessionId = id; }, onPr: (p: Pr) => { opened = prKey(p); } };
     const renderView = () => <ThemeProvider id="sapphire"><TopScreen {...props} sessionId={sessionId}/></ThemeProvider>;
     const ui = render(renderView());

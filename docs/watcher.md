@@ -15,6 +15,8 @@ sapphire watcher feedback 'owner/repo#123' --latest
 sapphire watcher unwatch 'owner/repo#123'
 ```
 
+Press `c` in Watcher to copy the selected PR’s CI details for your AI. It uses saved evidence and also works while a diagnosis is pending.
+
 Use `--copy` with `feedback` or `report` on a desktop. Linux uses `wl-copy` on Wayland, or `xclip` / `xsel` on X11. Over SSH, omit `--copy` to print the text. Desktop alerts use `notify-send` when available. Findings are always available in Watcher.
 
 The optional [PR watcher skill](../watcher/skills/pr-ci-watcher) teaches an interactive Codex or Claude session how to read the same reports. The background worker already includes its classification instructions.

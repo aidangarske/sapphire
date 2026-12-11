@@ -1888,6 +1888,65 @@ def reports_for_head(db, key):
                            "WHERE p.pr=? ORDER BY t.rowid", (key,)))
 
 
+def ci_context(db, key, selected_sha=None):
+    """Format the selected commit from one local SQLite snapshot, without polling CI."""
+    repo, number = key.split("#")
+    url = "https://github.com/%s/pull/%s" % (repo, number)
+    head = db.execute("SELECT sha,ci FROM prs WHERE pr=?", (key,)).fetchone()
+    watched = db.execute("SELECT title,state,token,checked FROM watchlist WHERE pr=?", (key,)).fetchone() if has_table(db, "watchlist") else None
+    if watched and watched["state"] == "QUEUED":
+        head = None
+    lines = [key + (" · " + watched["title"] if watched and watched["title"] else ""), url]
+    sha = selected_sha or (head and head["sha"])
+    if not sha:
+        return clean("\n".join(lines + ["No CI snapshot saved yet."]))
+    current = head and head["sha"] == sha
+    state = head["ci"] if current else "historical snapshot"
+    counts = db.execute("SELECT failed,pending FROM head_checks WHERE pr=? AND sha=?", (key, sha)).fetchone() if has_table(db, "head_checks") else None
+    status = ["CI " + state]
+    if counts:
+        status.extend("%d %s" % (counts[k], k) for k in ("failed", "pending") if counts[k] is not None)
+    if current and watched and watched["checked"]:
+        checked = datetime.datetime.fromtimestamp(watched["checked"], datetime.timezone.utc)
+        status.append("checked " + checked.strftime("%Y-%m-%d %H:%M UTC"))
+    lines.extend(["Commit " + sha, " · ".join(status), url + "/checks"])
+    if current and state in ("FAILURE", "ERROR"):
+        lines.append("Identify the cause of the CI failure and fix any regression in this PR.")
+
+    inventory = None
+    if current and state in ("FAILURE", "ERROR") and watched and has_table(db, "failure_inventory"):
+        inventory = db.execute("SELECT jobs FROM failure_inventory WHERE pr=? AND sha=? AND token=?",
+                               (key, sha, watched["token"])).fetchone()
+    reports = dict(db.execute("SELECT job,report FROM triage WHERE pr=? AND sha=? ORDER BY rowid", (key, sha)))
+    if inventory:
+        # Group identical matrix diagnostics while retaining each job's name and link.
+        groups = {}
+        for job in json.loads(inventory["jobs"]):
+            name, link = job["name"], job.get("url") or ""
+            report = reports.get(job["id"], "").removeprefix(name + ": ")
+            if link:
+                report = report.removesuffix(" | " + link)
+            if not report:
+                hints = [jenkins.excerpt(line) for hint in job.get("hints", []) for line in hint.splitlines()[:3] if line.strip()]
+                report = "\n".join(["Diagnosis pending.", *hints])
+            groups.setdefault(report, []).append(name + (" · " + link if link else ""))
+        for report, jobs in groups.items():
+            lines.extend(["", *("- " + job for job in jobs), report])
+        if not groups:
+            lines.append("Failing job details have not been saved yet.")
+    elif reports:
+        lines.extend(["", "Saved failure evidence for this commit", *reports.values()])
+    elif current and state in ("FAILURE", "ERROR"):
+        lines.append("Failure observed. Diagnosis pending.")
+    if has_table(db, "retry_runs"):
+        retries = list(db.execute("SELECT name,state,run_id,attempt FROM retry_runs WHERE pr=? AND sha=? ORDER BY updated", (key, sha)))
+        lines.extend(["", "Watcher retries for this commit: %d" % len(retries)])
+        for retry in retries:
+            lines.append("- %s · %s · https://github.com/%s/actions/runs/%d/attempts/%d" %
+                         (retry["name"], retry["state"], repo, retry["run_id"], retry["attempt"] + 1))
+    return clean("\n".join(lines))
+
+
 def status(db):
     summary(db)
     snapshot = app_status(db)
@@ -1950,6 +2009,7 @@ def main():
     report = sub.add_parser("report", help="saved findings for the last observed PR head")
     report.add_argument("pr")
     report.add_argument("--copy", action="store_true")
+    report.add_argument("--sha", help="select a saved commit from the activity or worker history")
     limit = sub.add_parser("limit")
     limit.add_argument("value", choices=(0, 1, 2), type=int)
     fb = sub.add_parser("feedback")
@@ -1999,11 +2059,12 @@ def main():
         if opt.command == "report":
             repo, num = parse_pr(opt.pr)
             key = "%s#%d" % (repo.lower(), num)
-            rows = reports_for_head(db, key)
             if opt.copy:
-                if not rows: return print("No saved findings to copy for " + key)
-                copy_text("\n\n".join(clean(r[0]) for r in rows))
-                return print("Copied CI report for " + key)
+                copy_text(ci_context(db, key, opt.sha))
+                return print("Copied CI details for " + key)
+            if opt.sha:
+                return print(ci_context(db, key, opt.sha))
+            rows = reports_for_head(db, key)
             for row in rows:
                 print(clean(row[0]))
             if not rows:

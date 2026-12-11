@@ -8,6 +8,8 @@ import { StatusBar, toolbarHeight } from "./components/StatusBar.tsx";
 import { HelpOverlay } from "./components/HelpOverlay.tsx";
 import { CommandPalette, type Command } from "./components/CommandPalette.tsx";
 import { NotesScreen } from "./screens/NotesScreen.tsx";
+import type { PrConversation } from "../services/prSessions.ts";
+import { PrSessionsScreen } from "./screens/PrSessionsScreen.tsx";
 import { TopScreen } from "./screens/TopScreen.tsx";
 import { WatcherScreen } from "./screens/WatcherScreen.tsx";
 import { PrScreen } from "./screens/PrScreen.tsx";
@@ -33,7 +35,7 @@ function Workspace({
 }) {
   const { exit } = useApp();
   const { stdout } = useStdout();
-  type Route = {view: View; topSession: string; prFocus: string};
+  type Route = {view: View; topSession: string; prFocus: string; picker?: boolean; origin?: PrConversation};
   const initial: Route = {view:TABS[0].id, topSession:"", prFocus:""};
   const [route, setRoute] = useState<Route>(initial);
   const {view, topSession, prFocus} = route;
@@ -41,7 +43,7 @@ function Workspace({
   const mouse = usePointer();
   const go = (next: Route) => {
     const h = history.current, old = h.entries[h.index];
-    if (old.view === next.view && old.topSession === next.topSession && old.prFocus === next.prFocus) return;
+    if (old.view === next.view && old.topSession === next.topSession && old.prFocus === next.prFocus && old.picker === next.picker && old.origin === next.origin) return;
     h.entries.splice(h.index + 1, Infinity, next);
     h.index++; setRoute(next);
   };
@@ -50,6 +52,16 @@ function Workspace({
     if (index >= 0 && index < h.entries.length) { h.index = index; setRoute(h.entries[index]); }
   };
   const panel = usePrPanel(view === "prs" || view === "top");
+  const selectSession = (key: string, match: PrConversation) =>
+    go({view:"top", prFocus:key, topSession:match.session.id, origin:match});
+  const openPrSessions = (key: string) => {
+    const matches = panel.conversations.get(key.toLowerCase()) || [];
+    if (!matches.length) return;
+    const h = history.current;
+    h.entries[h.index] = {...route, prFocus:key};
+    if (matches.length === 1) selectSession(key, matches[0]);
+    else go({view:"top", prFocus:key, topSession:"", picker:true});
+  };
   const watchState = usePoll(watcherState, view === "top" && !!topSession && watcherAvailable(), 10_000, 0);
   const watched = useMemo(() => new Set(watchState.value?.prs.map((p) => p.pr.toLowerCase())), [watchState.value]);
   const navigate = (v: View) => {
@@ -196,13 +208,16 @@ function Workspace({
           ) : view === "watcher" ? (
             <WatcherScreen active={!overlay} width={cols - 2} height={contentHeight} prs={panel.prs} initialKey={prFocus}
               setHints={setHints} onBack={() => go({...route, view:"prs"})} />
+          ) : view === "top" && route.picker ? (
+            <PrSessionsScreen pr={prFocus} matches={panel.conversations.get(prFocus.toLowerCase()) || []}
+              height={contentHeight} onBack={() => travel(-1)} onPick={m => selectSession(prFocus, m)} setHints={setHints}/>
           ) : view === "top" ? (
             <TopScreen panel={panel} sessionId={topSession} initialPr={prFocus} watched={watched}
-              onSession={(id) => go({view:"top", prFocus:"", topSession:id})}
-              onPr={(p) => go({...route, prFocus:prKey(p), view:"prs"})} active={!overlay} width={cols - 2} height={contentHeight} setHints={setHints} />
+              origin={route.origin} toast={toast} onSession={(id) => !id && route.origin ? travel(-1) : go({view:"top", prFocus:"", topSession:id})}
+              onPr={(p) => go({topSession, prFocus:prKey(p), view:"prs"})} active={!overlay} width={cols - 2} height={contentHeight} setHints={setHints} />
           ) : (
-            <PrScreen panel={panel} onWatcher={(key) => go({...route, view:"watcher", prFocus:key})} width={cols - 2} initialKey={prFocus}
-              onBack={prFocus && topSession ? () => go({...route,view:"top"}) : undefined} active={!overlay} height={contentHeight} setHints={setHints} toast={toast} />
+            <PrScreen panel={panel} onSessions={openPrSessions} onWatcher={(key) => go({...route, view:"watcher", prFocus:key})} width={cols - 2} initialKey={prFocus}
+              onBack={prFocus && topSession ? () => travel(-1) : undefined} active={!overlay} height={contentHeight} setHints={setHints} toast={toast} />
           )}
         </Box>
         <StatusBar

@@ -2,15 +2,16 @@ import {
   ACTIVITY_QUERY,
   PR_QUERY,
   PANEL_QUERY,
-  parsePanelGraph,
+  PR_DETAILS_QUERY,
+  parseCatalog,
+  prMembership,
   linkedPrQuery,
   parseLinkedGraph,
   activitySearchQuery,
   parseActivityGraph,
   searchQueries,
-  parsePrGraph,
 } from "../core/github/query.ts";
-import type { Pr, Account, GithubActivity } from "../core/github/types.ts";
+import { isWolfsslRepo, type Pr, type Account, type GithubActivity } from "../core/github/types.ts";
 
 export type GhStatus = "ok" | "not-authed" | "gh-missing";
 
@@ -26,7 +27,7 @@ const GH_CANDIDATES =
       ];
 
 export class GhError extends Error {
-  constructor(public code: GhStatus | "gh-error") {
+  constructor(public code: GhStatus | "gh-error" | "gh-timeout") {
     super(code);
   }
 }
@@ -61,6 +62,9 @@ async function runGh(args: string[], allowPartialGraph = false): Promise<string>
     const res = await tryRun(bin, args);
     if (res === "not-found") continue;
     if (res.ok) return res.stdout;
+    if (/HTTP (?:502|504)\b|timed? ?out|timeout|couldn.t respond to your request in time/i.test(res.stderr)) {
+      throw new GhError("gh-timeout");
+    }
     // A deleted or inaccessible linked repository can fail one GraphQL alias
     // while GitHub still returns complete results for the other PRs.
     if (allowPartialGraph && res.stdout) {
@@ -101,22 +105,7 @@ export async function account(): Promise<Account | null> {
 }
 
 export async function pullRequests(): Promise<Pr[]> {
-  const login = (await runGh(["api", "user", "--jq", ".login"])).trim();
-  if (!login) throw new GhError("not-authed");
-  const { a, b, c } = searchQueries(login);
-  const out = await runGh([
-    "api",
-    "graphql",
-    "-f",
-    `query=${PR_QUERY}`,
-    "-f",
-    `a=${a}`,
-    "-f",
-    `b=${b}`,
-    "-f",
-    `c=${c}`,
-  ]);
-  return parsePrGraph(JSON.parse(out));
+  return (await fetchCatalog(false)).filter(p => isWolfsslRepo(p.repo));
 }
 
 export async function dailyActivity(date: string): Promise<GithubActivity[]> {
@@ -146,19 +135,49 @@ export async function merged(urls: string[]): Promise<string[]> {
   return out;
 }
 
-export async function panelPullRequests(): Promise<Pr[]> {
+// CI rollups across a large PR queue can exceed GitHub’s per-query time limit.
+const DETAIL_BATCH = 10;
+
+async function fetchDetails(ids: string[], retry = true): Promise<any[]> {
+  try {
+    const out = await runGh(["api", "graphql", "-f", `query=${PR_DETAILS_QUERY}`,
+      ...ids.flatMap(id => ["-f", `ids[]=${id}`])]);
+    return JSON.parse(out).data.nodes;
+  } catch (error) {
+    if (!retry || ids.length < 2 || !(error instanceof GhError) || error.code !== "gh-timeout") throw error;
+    const mid = Math.ceil(ids.length / 2);
+    const first = await fetchDetails(ids.slice(0, mid), false);
+    return first.concat(await fetchDetails(ids.slice(mid), false));
+  }
+}
+
+async function fetchCatalog(allAuthored: boolean): Promise<Pr[]> {
   const login = (await runGh(["api", "user", "--jq", ".login"])).trim();
   if (!login) throw new GhError("not-authed");
-  const { b, c } = searchQueries(login);
-  const out = await runGh(["api", "graphql", "--paginate", "--slurp", "-f", `query=${PANEL_QUERY}`,
-    "-f", `b=${b}`, "-f", `c=${c}`]);
-  return parsePanelGraph(JSON.parse(out));
+  const {a, b, c} = searchQueries(login);
+  const args = allAuthored ? ["--paginate", "--slurp", "-f", `query=${PANEL_QUERY}`] :
+    ["-f", `query=${PR_QUERY}`, "-f", `a=${a}`];
+  const raw = JSON.parse(await runGh(["api", "graphql", ...args, "-f", `b=${b}`, "-f", `c=${c}`]));
+  const membership = prMembership(allAuthored ? raw : [raw]);
+  const ids = [...membership.keys()];
+  const batches: string[][] = [];
+  for (let i = 0; i < ids.length; i += DETAIL_BATCH) batches.push(ids.slice(i, i + DETAIL_BATCH));
+  const nodes = [];
+  for (let i = 0; i < batches.length; i += 2) {
+    const results = await Promise.all(batches.slice(i, i + 2).map(batch => fetchDetails(batch)));
+    nodes.push(...results.flat());
+  }
+  return parseCatalog(nodes, membership);
+}
+
+export function panelPullRequests(): Promise<Pr[]> {
+  return fetchCatalog(true);
 }
 
 export async function sessionPullRequests(keys: string[]): Promise<Pr[]> {
   const prs: Pr[] = [];
-  for (let i = 0; i < keys.length; i += 40) {
-    const query = linkedPrQuery(keys.slice(i, i + 40));
+  for (let i = 0; i < keys.length; i += DETAIL_BATCH) {
+    const query = linkedPrQuery(keys.slice(i, i + DETAIL_BATCH));
     if (query) {
       const output = await runGh(["api", "graphql", "-f", `query=${query}`], true);
       prs.push(...parseLinkedGraph(JSON.parse(output)));

@@ -23,10 +23,12 @@ Run `sapphire update` to upgrade. You can also [download a binary](https://githu
 
 | Tab | What you can do |
 | --- | --- |
-| **1 · PRs** | See open PRs grouped by repo. Click **Refresh** in the footer or press `r`. Select a PR and press `w` to watch it. |
+| **1 · PRs** | See open PRs grouped by repo. Click a session badge or press `o` to find its Claude or Codex conversation. Press `w` to watch or `r` to refresh. |
 | **2 · Watcher** | See which jobs failed, the diagnosis, and what happened after a retry. Press `i` on the PRs tab for a report or `c` to copy review feedback. |
 | **3 · Top** | Open a live Codex or Claude session to see what it’s doing and which PRs belong to it. |
 | **4 · Notes** | Edit local Markdown notes and read your daily GitHub activity. |
+
+Top shows whether a linked conversation is live or saved. Press `y` to copy its resume command. When several sessions match, the one that supplied the branch’s compare link appears first. A `~` badge means only the live checkout matched.
 
 Press `?` for shortcuts and `q` to quit.
 

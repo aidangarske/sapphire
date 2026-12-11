@@ -1,6 +1,8 @@
-import { expect, it } from "bun:test";
+import { expect, it, spyOn } from "bun:test";
 import { render } from "ink-testing-library";
 import type { RetryRun, WatchedPr, Watcher } from "../services/top.ts";
+import * as service from "../services/top.ts";
+import { usePrWatcher } from "./components/PrWatcher.tsx";
 import { WorkerSessions } from "./components/WorkerSessions.tsx";
 import { activityRows, diagnosis, investigation, retrySummary, watchLabel, WatchStation } from "./components/WatchStation.tsx";
 
@@ -106,4 +108,38 @@ it("updates an open agent session when the worker returns its verdict", async ()
     expect(ui.lastFrame()).toContain("completed in 8s");
     expect(ui.lastFrame()).toContain("flake · Same commit passed on retry.");
   } finally { ui.unmount(); }
+});
+
+it("copies CI with one c from the watchlist, report, and selected activity", async () => {
+  const key = "other/repo#5", sha = "abcdef12";
+  const snapshot: Watcher = {scope:"selected", enabled:true, retry_limit:1, error:null, last_poll:1,
+    prs:[pr], activity:[{pr:key, sha, id:1, message:"Build failed", ts:1}], retries:[], retry_totals:{}};
+  const state = spyOn(service, "watcherState").mockResolvedValue(snapshot);
+  const command = spyOn(service, "watcherCommand").mockResolvedValue("Copied CI details");
+  function Probe() {
+    const view = usePrWatcher(true, "", 90, 30, [], "station", () => {});
+    return <>{view.overlay}{view.footer}</>;
+  }
+  const ui = render(<Probe />);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 40));
+  const send = async (key: string) => { ui.stdin.write(key); await settle(); };
+  try {
+    for (let i = 0; i < 25 && !ui.lastFrame()?.includes("Watchlist (1)"); i++) await settle();
+    expect(ui.lastFrame()).toContain("Watchlist (1)");
+    await settle();
+    await send("c");
+    expect(command.mock.calls).toEqual([[["report", pr.pr, "--copy"]]]);
+    expect(ui.lastFrame()).toContain("Copied CI details");
+    await send("\r");
+    await send("c");
+    expect(command).toHaveBeenLastCalledWith(["report", pr.pr, "--copy"]);
+    await send("\x1b");
+    await send("a");
+    await send("c");
+    expect(command).toHaveBeenLastCalledWith(["report", key, "--copy", "--sha", sha]);
+    await send("\r");
+    await send("c");
+    expect(command).toHaveBeenLastCalledWith(["report", key, "--copy", "--sha", sha]);
+    expect(command.mock.calls.filter(([args]) => args.includes("--copy")).length).toBe(4);
+  } finally { ui.unmount(); command.mockRestore(); state.mockRestore(); }
 });

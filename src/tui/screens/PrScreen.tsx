@@ -73,10 +73,10 @@ function inCat(p: Pr, cat: Cat): boolean {
   }
 }
 
-export function PrScreen({ active, height, width, setHints, toast, panel, initialKey = "", onBack, onWatcher }: {
+export function PrScreen({ active, height, width, setHints, toast, panel, initialKey = "", onBack, onWatcher, onSessions }: {
   active: boolean; height: number; width: number;
   setHints: (h: string) => void; toast: (t: string) => void;
-  panel: PrPanel; initialKey?: string; onBack?: () => void; onWatcher: (key: string) => void;
+  onSessions?: (key: string) => void; panel: PrPanel; initialKey?: string; onBack?: () => void; onWatcher: (key: string) => void;
 }) {
   const c = useTheme();
   const me = prsvc.cachedLogin();
@@ -90,6 +90,10 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
   const current = ordered[selIdx];
   const focusKey = current ? prKey(current) : "";
   const watcher = usePrWatcher(active, focusKey, width, height, prs, "prs", () => onWatcher(focusKey));
+  const openSessions = (key: string) => {
+    if (panel.conversations.get(key.toLowerCase())?.length) onSessions?.(key);
+    else toast(panel.conversationsLoaded ? "No linked local conversation for " + key : "Checking local conversations…");
+  };
   const move = (n: number) => {
     if (ordered.length) setSelected(prKey(ordered[(selIdx + n % ordered.length + ordered.length) % ordered.length]));
   };
@@ -120,7 +124,8 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
       } else if (key.return && current) {
         openUrl(current.url);
         toast("opened in browser");
-      } else if (input === "r") panel.refresh();
+      } else if (input === "o" && current) openSessions(focusKey);
+      else if (input === "r") panel.refresh();
     },
     { isActive: active && !watcher.modal },
   );
@@ -157,7 +162,10 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
         ) : (
           shown.map((row) => {
             const key = row.kind === "pr" ? prKey(row.pr) : "";
-            return <PrRow key={rowKey(row)} row={row} c={c} selected={!!key && key === focusKey}
+            const matches = panel.conversations.get(key.toLowerCase()) ?? [];
+            const first = matches[0];
+            const badge = first && `[${first.evidence === "Matching checkout" ? "~" : ""}${first.session.provider} ${first.session.id.slice(0, 8)}${matches.length > 1 ? " +" + (matches.length - 1) : ""}]`;
+            return <PrRow sessionBadge={badge} onSession={() => openSessions(key)} key={rowKey(row)} row={row} c={c} selected={!!key && key === focusKey}
               watched={watcher.watched.has(key.toLowerCase())}
               onToggle={key && watcher.toggle && !watcher.modal ? () => { setSelected(key); watcher.toggle?.(key); } : undefined}
               onClick={row.kind === "pr" && !watcher.modal ? (double) => { setSelected(key); if (double) openUrl(row.pr.url); } : undefined} />;

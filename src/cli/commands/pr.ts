@@ -63,7 +63,9 @@ export async function prCommand(sub: string, args: ParsedArgs): Promise<void> {
         ok(list, renderPrs);
       } catch (e) {
         const code = e instanceof gh.GhError ? e.code : "gh-error";
-        fail(code, code === "gh-missing" ? "gh CLI not found — install GitHub CLI" : "run: gh auth login", 1);
+        fail(code, code === "gh-missing" ? "gh CLI not found — install GitHub CLI" :
+          code === "not-authed" ? "run: gh auth login" :
+          code === "gh-timeout" ? "GitHub timed out. Retry the refresh." : "GitHub refresh failed", 1);
       }
       return;
     }

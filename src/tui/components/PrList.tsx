@@ -52,8 +52,9 @@ function reviewGlyph(review: Pr["review"], c: ThemeTokens): { g: string; color: 
   }
 }
 
-export function PrRow({ row, selected, c, watched = false, onClick, onToggle }: {
+export function PrRow({ row, selected, c, watched = false, onClick, onToggle, sessionBadge, onSession }: {
   row: PrListRow; selected: boolean; c: ThemeTokens; watched?: boolean;
+  sessionBadge?: string; onSession?: () => void;
   onClick?: (double: boolean) => void; onToggle?: () => void;
 }) {
   if (row.kind === "header") return <Text color={c.accent} bold wrap="truncate">{row.repo} ({row.count})</Text>;
@@ -66,8 +67,9 @@ export function PrRow({ row, selected, c, watched = false, onClick, onToggle }: 
       <Text color={rg ? rg.color : c.muted}>{rg ? rg.g : " "} </Text></Text>
     {onToggle ? <Button onClick={onToggle} color={watched ? c.accentHi : c.muted} backgroundColor={bg}>
       {watched ? "[w] " : "[ ] "}</Button> : watched && <Text color={c.accentHi} backgroundColor={bg}>[w] </Text>}
+    <Text color={p.authored ? c.accent : c.muted} bold={p.authored} backgroundColor={bg}>{`#${p.number}`.padEnd(7)}</Text>
+    {sessionBadge && <Button onClick={onSession} color={c.accentHi} backgroundColor={bg}>{sessionBadge} </Button>}
     <Text wrap="truncate" backgroundColor={bg}>
-      <Text color={p.authored ? c.accent : c.muted} bold={p.authored}>{`#${p.number}`.padEnd(7)}</Text>
       <Text color={selected ? c.accentHi : c.text}>{p.title}</Text>
       {p.draft && <Text color={c.muted}> (draft)</Text>}
       {p.conflict && <Text color={c.bad}> ⚠</Text>}

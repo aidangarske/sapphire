@@ -23,8 +23,8 @@ export function useWorkerClock(active: boolean) {
   }, [active]);
 }
 
-export function WorkerSessions({runs, focus, height, width, active, onClose}: {
-  runs: WorkerRun[]; focus: string; height: number; width: number; active: boolean; onClose: () => void;
+export function WorkerSessions({runs, focus, height, width, active, onCopy, onClose}: {
+  runs: WorkerRun[]; focus: string; height: number; width: number; active: boolean; onCopy?: (pr: string, sha: string) => void; onClose: () => void;
 }) {
   const theme = useTheme();
   const [selected, select] = useState(() => (runs.find(r => r.pr === focus) ?? runs[0])?.id ?? "");
@@ -52,7 +52,9 @@ export function WorkerSessions({runs, focus, height, width, active, onClose}: {
   const back = () => { if (detailId) open(""); else onClose(); };
   useMouseNavigation({back, forward: () => { if (!detail && runs[index]) enter(runs[index].id); }}, 8, active);
   useBindings((input, key) => {
-    if (key.escape || key.leftArrow) back();
+    const run = detail ?? (!detailId ? runs[index] : undefined);
+    if (input === "c" && !key.ctrl && run) onCopy?.(run.pr, run.sha);
+    else if (key.escape || key.leftArrow) back();
     else if (key.upArrow || input === "k") move(-1);
     else if (key.downArrow || input === "j") move(1);
     else if (!detail && runs[index] && (key.return || key.rightArrow)) enter(runs[index].id);

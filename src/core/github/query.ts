@@ -13,11 +13,10 @@ const PR_FRAGMENT = `fragment F on PullRequest {
 
 export const PR_QUERY = `
 query($a:String!,$b:String!,$c:String!){
-  authored: search(query:$a, type:ISSUE, first:50){ nodes{ ...F } }
-  assigned: search(query:$b, type:ISSUE, first:50){ nodes{ ...F } }
-  review:   search(query:$c, type:ISSUE, first:50){ nodes{ ...F } }
+  authored: search(query:$a, type:ISSUE, first:50){ nodes{ ... on PullRequest { id } } }
+  assigned: search(query:$b, type:ISSUE, first:50){ nodes{ ... on PullRequest { id } } }
+  review:   search(query:$c, type:ISSUE, first:50){ nodes{ ... on PullRequest { id } } }
 }
-${PR_FRAGMENT}
 `;
 
 // The session view and the grouped PR view share this paginated catalog.
@@ -26,20 +25,47 @@ export const PANEL_QUERY = `
 query($b:String!, $c:String!, $endCursor:String) {
   viewer { pullRequests(states:OPEN, first:50, after:$endCursor, orderBy:{field:UPDATED_AT,direction:DESC}) {
     pageInfo { hasNextPage endCursor }
-    nodes { ...F }
+    nodes { ... on PullRequest { id } }
   } }
-  assigned: search(query:$b, type:ISSUE, first:50){ nodes{ ...F } }
-  review: search(query:$c, type:ISSUE, first:50){ nodes{ ...F } }
+  assigned: search(query:$b, type:ISSUE, first:50){ nodes{ ... on PullRequest { id } } }
+  review: search(query:$c, type:ISSUE, first:50){ nodes{ ... on PullRequest { id } } }
 }
-${PR_FRAGMENT}
 `;
 
-export function parsePanelGraph(pages: any[]): Pr[] {
+export const PR_DETAILS_QUERY = `query($ids:[ID!]!) {
+  nodes(ids:$ids) { ... on PullRequest { id state ...F } }
+}
+${PR_FRAGMENT}`;
+
+type Slot = 0 | 1 | 2;
+type Connection = { nodes: Array<{id: string} | null> };
+interface CatalogPage {
+  data: { viewer?: {pullRequests: Connection}; authored?: Connection; assigned: Connection; review: Connection };
+}
+
+export function prMembership(pages: CatalogPage[]) {
+  const membership = new Map<string, Set<Slot>>();
+  for (const {data} of pages) {
+    const authored = data.viewer?.pullRequests ?? data.authored;
+    if (!authored) throw new Error("GitHub returned an incomplete PR list");
+    const queues = [authored, data.assigned, data.review];
+    for (const slot of [0, 1, 2] as const) {
+      for (const node of queues[slot].nodes) {
+        if (!node?.id) continue;
+        const slots = membership.get(node.id) ?? new Set<Slot>();
+        slots.add(slot);
+        membership.set(node.id, slots);
+      }
+    }
+  }
+  return membership;
+}
+
+export function parseCatalog(nodes: any[], membership: Map<string, Set<Slot>>): Pr[] {
   const map = new Map<string, Pr>();
-  for (const { data } of pages) {
-    for (const node of data.viewer.pullRequests.nodes) mergeNode(map, node, 0);
-    for (const node of data.assigned.nodes) mergeNode(map, node, 1);
-    for (const node of data.review.nodes) mergeNode(map, node, 2);
+  for (const node of nodes) {
+    if (node?.state !== "OPEN") continue;
+    for (const slot of membership.get(node.id) ?? []) mergeNode(map, node, slot);
   }
   return [...map.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 }
@@ -235,25 +261,4 @@ function mergeNode(map: Map<string, Pr>, node: any, slot: 0 | 1 | 2 | null) {
   if (slot === 0) entry.authored = true;
   else if (slot === 1) entry.assigned = true;
   else if (slot === 2) entry.review_requested_of_me = true;
-}
-
-// Port of github.rs::pull_requests result assembly. Pure: takes the parsed
-// GraphQL JSON, returns deduped PRs sorted newest-first.
-export function parsePrGraph(json: any): Pr[] {
-  const data = json?.data ?? {};
-  const map = new Map<string, Pr>();
-  const slots: Array<[string, 0 | 1 | 2]> = [
-    ["authored", 0],
-    ["assigned", 1],
-    ["review", 2],
-  ];
-  for (const [alias, slot] of slots) {
-    const nodes = data?.[alias]?.nodes;
-    if (Array.isArray(nodes)) {
-      for (const node of nodes) mergeNode(map, node, slot);
-    }
-  }
-  const prs = [...map.values()].filter((p) => isWolfsslRepo(p.repo));
-  prs.sort((a, b) => (b.updated_at < a.updated_at ? -1 : b.updated_at > a.updated_at ? 1 : 0));
-  return prs;
 }

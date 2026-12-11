@@ -50,6 +50,32 @@ class WatchlistTests(unittest.TestCase):
     def status(self):
         return watcher.app_status(self.db)
 
+    def test_copy_ci_context_scopes_jobs_diagnostics_and_retries_to_selection(self):
+        token = self.select()
+        watcher.publish_checks(self.db, KEY, dict(self.pr, token=token, failed_checks=3, pending_checks=1), 100)
+        jobs = [dict(id=str(i), name="build %d" % i, url="https://ci.test/%d" % i) for i in range(3)]
+        jobs[2]["hints"] = ["worker lost connection"]
+        self.db.execute("INSERT INTO failure_inventory VALUES(?,?,?,?,?)", (KEY, "sha1", token, 100, watcher.json.dumps(jobs)))
+        for j in jobs[:2]:
+            report = j["name"] + ": regression | compiler error | lib.c:7: error: unknown type | " + j["url"]
+            self.db.execute("INSERT INTO triage VALUES(?,?,?,?)", (KEY, "sha1", j["id"], report))
+        self.db.execute("INSERT INTO triage VALUES(?,?,?,?)", (KEY, "sha1", "obsolete", "superseded job"))
+        self.db.execute("INSERT INTO triage VALUES(?,?,?,?)", (KEY, "older", "old", "older build log"))
+        self.db.execute("INSERT INTO retry_runs VALUES(?,?,?,?,?,?,?,?)", (KEY, "sha1", "2", 42, 1, "build 2", "running", 100))
+        text = watcher.ci_context(self.db, KEY)
+        for part in ("https://github.com/wolfssl/demo/pull/7", "Commit sha1", "3 failed", "1 pending",
+                     "https://ci.test/0", "https://ci.test/1", "Diagnosis pending.", "worker lost connection",
+                     "running", "/actions/runs/42/attempts/2"):
+            self.assertIn(part, text)
+        self.assertEqual(text.count("lib.c:7: error"), 1)
+        self.assertNotIn("older build log", text)
+        self.assertNotIn("superseded job", text)
+        older = watcher.ci_context(self.db, KEY, "older")
+        self.assertIn("older build log", older)
+        self.assertNotIn("sha1", older)
+        self.assertNotIn("lib.c:7", older)
+        self.assertIn("No CI snapshot", watcher.ci_context(self.db, "owner/new#11"))
+
     def test_backend_persists_without_enabling_watches_and_separates_assessments(self):
         self.assertEqual(self.status()["backend"], "codex")
         watcher.put(self.db, "backend", "claude")

@@ -135,8 +135,8 @@ export function activityRows(events: Notice[]) {
 
 type Props = {
   snapshot: Watcher; onConnect?: () => void; refreshing?: boolean; height: number; width: number; initialPr?: string; active: boolean; hidden: boolean; titles: Map<string,string>;
-  onReport: (pr: string) => void; onEvent: (title: string, body: string) => void;
-  onCopy: (pr: string) => void; onRemove: (pr: string) => void;
+  onReport: (pr: string) => void; onEvent: (title: string, body: string, sha?: string) => void;
+  onCopy: (pr: string, sha?: string) => void; onRemove: (pr: string) => void;
 };
 export function WatchStation({ snapshot, onConnect, refreshing, height, width, initialPr = "", active, hidden, titles, onReport, onEvent, onCopy, onRemove }: Props) {
   const c = useTheme();
@@ -175,7 +175,7 @@ export function WatchStation({ snapshot, onConnect, refreshing, height, width, i
   const openEvent = (row: (typeof events)[number]) => {
     setFeed(true); setEventId(row.event.id);
     onEvent(row.event.pr, (row.event.sha ? row.event.sha.slice(0, 8) + "\n" : "") +
-      row.entries.map((e) => stamp(e.ts) + "\n" + e.message).join("\n\n"));
+      row.entries.map((e) => stamp(e.ts) + "\n" + e.message).join("\n\n"), row.event.sha);
   };
   const openSelected = () => {
     if (feed && entry) openEvent(entry);
@@ -189,9 +189,9 @@ export function WatchStation({ snapshot, onConnect, refreshing, height, width, i
     else if (k.return) {
       openSelected();
     } else if (input === "w" && !feed && pr) onRemove(pr.pr);
-    else if (input === "c") {
+    else if (input === "c" && !k.ctrl) {
       const target = feed ? event?.pr : pr?.pr;
-      if (target) onCopy(target);
+      if (target) onCopy(target, feed ? event?.sha : undefined);
     }
   }, { isActive: active });
   if (hidden) return null;

@@ -14,7 +14,7 @@ const exec = promisify(execFile);
 export interface Session {
   id: string; provider: "Claude" | "Codex"; pid: number; name: string;
   state: string; cwd: string; branch: string; repos: string[]; ownerPrs: string[];
-  taskContext?: string; activity?: string; repo?: string;
+  taskContext?: string; activity?: string; repo?: string; routedPrs?: string[]; automated?: boolean;
 }
 interface LocalSession extends Session { transcript: string; manual?: boolean }
 export interface Notice { id: number; pr: string; message: string; ts: number; sha?: string; finding?: CiFinding }
@@ -135,7 +135,7 @@ async function codexSessions(): Promise<LocalSession[]> {
       const s = thread.get(id);
       if (!s || s.source.includes("subagent")) continue;
       const state = turn?.get(id)?.status;
-      rows.push({ id, pid, provider: "Codex", cwd: s.cwd, name: s.name || basename(s.cwd) || id,
+      rows.push({ id, pid, provider: "Codex", automated: s.source === "exec", cwd: s.cwd, name: s.name || basename(s.cwd) || id,
         transcript: s.rollout_path || "",
         state: state === "inProgress" ? "busy" : state === "failed" ? "failed" : state ? "idle" : "open",
         branch: "", repos: [], ownerPrs: [] });
@@ -207,6 +207,7 @@ export async function liveSessions() {
   const topics = await Promise.all(sessions.map(async (s) => {
     const { path, topic } = await loadSessionTopic(s.provider, s.id, s.transcript,
       s.provider === "Claude" ? join(claudeRoot(), "projects") : undefined);
+    s.routedPrs = s.ownerPrs.map(k => k.toLowerCase()).filter(k => !topic.prs.includes(k));
     s.ownerPrs = [...new Set([...s.ownerPrs.map((key) => key.toLowerCase()), ...topic.prs])];
     const titles = sessionPrs.filter((p) => s.ownerPrs.includes(prKey(p).toLowerCase())).map((p) => p.title);
     const label = sessionLabel(topic, s.name, s.cwd, s.id, !!s.manual, titles);

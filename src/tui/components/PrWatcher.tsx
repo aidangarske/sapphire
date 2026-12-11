@@ -12,7 +12,7 @@ import { WorkerSessions, useWorkerClock } from "./WorkerSessions.tsx";
 import { investigation, diagnosis, safe, stamp, WatchStation } from "./WatchStation.tsx";
 
 type PromptFor = { limit: true } | { pr: string };
-interface Report { title: string; body: string; pr?: string }
+interface Report { title: string; body: string; pr?: string; sha?: string }
 
 export function usePrWatcher(active: boolean, currentKey: string, width: number, height: number, prs: Pr[],
   mode: "prs" | "station", switchView: () => void) {
@@ -70,6 +70,11 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
       if (request.current === seq) setNotice(err instanceof Error ? err.message : String(err));
     } finally { flight.current = false; setOperation(""); }
   };
+  const copies = useRef(Promise.resolve());
+  const copyCi = (pr: string, sha?: string) => {
+    copies.current = copies.current.then(() => watcherCommand(["report", pr, "--copy", ...(sha ? ["--sha", sha] : [])]))
+      .then(setNotice, err => setNotice(err instanceof Error ? err.message : String(err)));
+  };
   const connectJenkins = () => void run(["jenkins-connect"], (message) => { setNotice(message); setRevision(n => n + 1); });
   const configure = (args: string[]) => void run(args, () => {
     if (args[0] === "watch") setNotice("Added " + args[1] + " to the watchlist.");
@@ -97,14 +102,14 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
   const openReport = (pr: string) => {
     setOffset(0); setReport({title: pr, pr: pr.toLowerCase(), body: ""});
   };
-  const showEvent = (title: string, body: string) => {
-    setOffset(0); setReport({title, body});
+  const showEvent = (title: string, body: string, sha?: string) => {
+    setOffset(0); setReport({title, body, sha});
   };
   useMouseNavigation({back: closeReport, leave: closeReport, forward: () => {}}, 7, active && !!report && !prompt);
   useMouseNavigation({forward: () => {
     const last = lastReport.current;
     if (last?.pr) openReport(last.pr);
-    else if (last) showEvent(last.title, last.body);
+    else if (last) showEvent(last.title, last.body, last.sha);
   }}, 2, active && !report && !prompt && !!lastReport.current);
   useInput((input, key) => {
     if (prompt || showWorkers) return;
@@ -115,7 +120,7 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
       if (key.upArrow || input === "k") scroll(-1);
       else if (key.downArrow || input === "j") scroll(1);
       else if (key.escape) closeReport();
-      else if (input === "c" && available) setPrompt({ pr: report.title });
+      else if (input === "c" && !key.ctrl && available) copyCi(report.title, report.sha);
       return;
     }
     if (station && input === "b" && config) {
@@ -152,14 +157,14 @@ export function usePrWatcher(active: boolean, currentKey: string, width: number,
     `${config.backend === "claude" ? "Claude" : "Codex"} watcher · ${watched.size} selected · ${!watched.size ? "idle" : config.enabled ? "on" : "paused"} · limit ${config.retry_limit}` +
       (config.last_poll && watched.size ? ` · full poll ${stamp(config.last_poll)}` : "") + (station ? "" : "   Open Watcher") :
     available ? watcher.error || "Loading PR watcher…" : "Install Python 3.9+ to use the PR watcher."}</Text></MouseBox>;
-  const overlay = showWorkers && config ? <WorkerSessions active={active} runs={(config.worker_runs ?? []).filter(r => !workerFocus || r.pr === workerFocus)} focus={workerFocus} height={height} width={width} onClose={() => setShowWorkers(false)}/> : (station && config) || report ? <>
+  const overlay = showWorkers && config ? <WorkerSessions active={active} runs={(config.worker_runs ?? []).filter(r => !workerFocus || r.pr === workerFocus)} focus={workerFocus} onCopy={copyCi} height={height} width={width} onClose={() => setShowWorkers(false)}/> : (station && config) || report ? <>
     {station && config && <WatchStation snapshot={config} onConnect={connectJenkins} refreshing={operation === "refresh"} height={height} width={width} initialPr={currentKey} titles={titles} hidden={!!report}
       active={active && !report && !prompt} onReport={openReport} onRemove={(pr) => configure(["unwatch", pr])}
-      onCopy={(pr) => setPrompt({pr})} onEvent={showEvent} />}
+      onCopy={copyCi} onEvent={showEvent} />}
     {report && <MouseBox onScroll={prompt ? undefined : scroll} flexDirection="column" borderStyle="round" borderColor={c.border} paddingX={1} flexGrow={1}>
       <Box justifyContent="space-between"><Text bold color={c.accentHi} wrap="truncate">{safe(report.title)}</Text>
         <Button shortcut={!prompt ? "s" : undefined} color={c.accentHi}>[s Agent sessions]</Button>
-        {report.pr && <Button color={c.accentHi} onClick={prompt ? undefined : () => void run(["report", report.title, "--copy"], setNotice)}>[Copy CI report]</Button>}
+        <Button color={c.accentHi} onClick={prompt ? undefined : () => copyCi(report.title, report.sha)}>[c Copy CI]</Button>
         <Button onClick={prompt ? undefined : closeReport} color={c.accentHi}>[Back]</Button></Box>
       {lines.slice(offset, offset + room).map(({ row, start, end }, i) => {
         const line = scrollText[row];

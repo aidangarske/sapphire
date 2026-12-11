@@ -2,7 +2,9 @@ import { useBindings as useInput, MouseBox, useMouseNavigation } from "../mouse.
 import { useEffect, useState } from "react";
 import { Box, Text } from "ink";
 import { prKey, type Pr } from "../../core/github/types.ts";
-import { relatedPrs, type Session } from "../../services/top.ts";
+import { resumeCommand, type PrConversation } from "../../services/prSessions.ts";
+import { copyText } from "../../platform/clipboard.ts";
+import type { Session } from "../../services/top.ts";
 import { groupPrs, PrRow, rowKey, type PrListRow } from "../components/PrList.tsx";
 import { wrapSegments } from "../editor.ts";
 import type { PrPanel } from "../usePrPanel.ts";
@@ -10,11 +12,17 @@ import { useTheme } from "../useTheme.tsx";
 
 type Row = PrListRow | { kind: "text"; text: string } | { kind: "session"; id: string; name: string; state: string; provider: Session["provider"] };
 
-function groupSessions(sessions: Session[], prs: Pr[]): Row[] {
+function sessionPrs(session: Pick<Session, "provider" | "id">, panel: PrPanel) {
+  return panel.prs.filter(pr => panel.conversations.get(prKey(pr).toLowerCase())?.some(
+    match => match.session.id === session.id && match.session.provider === session.provider));
+}
+
+function groupSessions(panel: PrPanel): Row[] {
+  const { sessions, prs } = panel;
   const groups = new Map<string, { label: string; rows: Row[] }>();
   const canonical = new Map(prs.map((p) => [p.repo.toLowerCase(), p.repo]));
   for (const session of sessions) {
-    const related = relatedPrs(session, sessions, prs);
+    const related = sessionPrs(session, panel);
     const remote = session.repo || session.repos[0];
     // Prefer the base repository when the checkout is a fork for a linked PR.
     const base = remote && related.find((p) => p.headRepo?.toLowerCase() === remote.toLowerCase())?.repo;
@@ -29,23 +37,28 @@ function groupSessions(sessions: Session[], prs: Pr[]): Row[] {
     [{ kind: "header" as const, repo: label, count: rows.length }, ...rows]);
 }
 
-export function TopScreen({ active, width, height, setHints, panel, sessionId, initialPr, watched, onSession, onPr }: {
+export function TopScreen({ active, width, height, setHints, panel, sessionId, initialPr, watched, onSession, onPr, origin, toast }: {
   active: boolean; width: number; height: number; setHints: (s: string) => void; panel: PrPanel;
+  origin?: PrConversation; toast?: (message: string) => void;
   sessionId: string; initialPr?: string; watched: ReadonlySet<string>; onSession: (id: string) => void; onPr: (pr: Pr) => void;
 }) {
   const c = useTheme();
   const [focus, setFocus] = useState("");
   const [detailRow, setDetailRow] = useState(0);
-  const [focusPr, setFocusPr] = useState(initialPr || "");
+  const [focusPr, setFocusPr] = useState(origin ? "" : initialPr || "");
   const { sessions } = panel;
-  const session = sessions.find((s) => s.id === sessionId);
-  const related = session ? relatedPrs(session, sessions, panel.prs) : [];
+  const live = sessions.find(s => s.id === sessionId);
+  const session = live ?? (origin?.session.id === sessionId ? origin.session : undefined);
+  const resume = session && resumeCommand(session);
+  const related = session ? sessionPrs(session, panel) : [];
   const rows: Row[] = [];
   if (!sessionId) {
-    rows.push(...groupSessions(sessions, panel.prs));
+    rows.push(...groupSessions(panel));
   } else if (session) {
-    const summary = [`${session.provider} · ${session.state} · PID ${session.pid}`, session.taskContext,
-      session.activity && `Activity · ${session.activity}`, [session.cwd, session.branch].filter(Boolean).join(" · ")]
+    const summary = [live ? `${session.provider} · ${live.state} · PID ${live.pid}` : `${session.provider} · saved conversation`,
+      `Session ID · ${session.id}`, origin && `${initialPr} · ${origin.evidence}`, live?.taskContext,
+      live?.activity && `Activity · ${live.activity}`, [session.cwd, live?.branch].filter(Boolean).join(" · "),
+      resume && `Resume · ${resume}`]
       .filter((s): s is string => !!s).map((s) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, " "));
     for (const { row, start, end } of wrapSegments(summary, width - 5)) {
       rows.push({ kind: "text", text: summary[row].slice(start, end) });
@@ -100,6 +113,7 @@ export function TopScreen({ active, width, height, setHints, panel, sessionId, i
     if (key.upArrow || input === "k") move(-1);
     else if (key.downArrow || input === "j") move(1);
     else if ((key.escape || key.leftArrow) && sessionId) { setFocus(sessionId); onSession(""); }
+    else if (input === "y" && resume) void copyText(resume).then(() => toast?.("Resume command copied"), () => toast?.("Clipboard unavailable · use the displayed resume command"));
     else if (input === "r") { panel.refreshSessions(); panel.refresh(); }
     else if (key.return || key.rightArrow) {
       openSelected();

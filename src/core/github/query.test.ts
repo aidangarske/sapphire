@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { activitySearchQuery, parseActivityGraph, parsePanelGraph, searchQueries } from "./query.ts";
+import { activitySearchQuery, parseActivityGraph, parseCatalog, searchQueries } from "./query.ts";
 
 const iso = (hour: number) => new Date(2026, 9, 12, hour, 0, 0).toISOString();
 
@@ -36,7 +36,7 @@ describe("current PR checks", () => {
     const rollup = { state: "FAILURE", contexts: { checkRunCountsByState: states.map(state => ({state, count: 1})),
       statusContextCountsByState: [{state: "SUCCESS", count: 1}] } };
     const pr = node("wolfSSL", { commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } });
-    return parsePanelGraph([{ data: { viewer: { pullRequests: { nodes: [pr] } }, assigned: {nodes: []}, review: {nodes: []} } }])[0]?.ci;
+    return parseCatalog([{ ...pr, id: "one", state: "OPEN" }], new Map([["one", new Set([0])]]))[0]?.ci;
   }
   it("distinguishes cancellations, in-flight jobs and actual failures within a red rollup", () => {
     expect(ci(["SUCCESS", "CANCELLED", "SKIPPED"])).toBe("cancelled");
