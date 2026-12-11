@@ -174,7 +174,7 @@ def check_snapshot(pr, observed_at):
     failed_runs = None if failed is None or runs is None else sum(r["count"] for r in runs if r["state"].lower() in BAD)
     return dict(sha=pr["headRefOid"], observed_at=observed_at,
         state=pr["state"], title=pr["title"], ci=ci,
-        failed_checks=failed, pending_checks=pending, failed_runs=failed_runs, green_rollup=rollup.get("state") == "SUCCESS")
+        failed_checks=failed, pending_checks=pending, failed_runs=failed_runs)
 
 
 def db_open(readonly=False):
@@ -1328,18 +1328,6 @@ def publish_checks(db, key, pr, observed_at):
                "sha=excluded.sha,ci=excluded.ci,open=excluded.open", (key, pr["sha"], pr["ci"], pr["state"] == "OPEN"))
     db.execute("UPDATE watchlist SET title=?,state=?,checked=? WHERE pr=? AND token=?",
                (pr["title"], pr["state"], observed_at, key, pr["token"]))
-    complete = (pr["ci"] == "SUCCESS" and pr.get("green_rollup", True) and
-                pr.get("failed_checks") == 0 and pr.get("pending_checks") == 0)
-    rearm = "rewatched-green/" + key
-    if complete and setting(db, rearm) != pr["sha"]:
-        inflight = db.execute("SELECT 1 FROM retry_runs WHERE pr=? AND state IN ('requested','running') LIMIT 1",
-                              (key,)).fetchone()
-        if not inflight:
-            db.execute("DELETE FROM watchlist WHERE pr=? AND token=?", (key, pr["token"]))
-            put(db, "finished/" + key, pr["sha"])
-            notice(db, key, "Watch finished · CI passed on " + pr["sha"][:8])
-    elif not complete and setting(db, rearm):
-        put(db, rearm, "")
     return failed and (changed or row["failed"] != pr.get("failed_checks") or
                        (row["pending"] != 0 and pr.get("pending_checks") == 0))
 
@@ -1441,8 +1429,6 @@ def refresh_watchlist(db):
                 sample_failures(db, observed, wake)
                 for key, pr in observed:
                     if not active(db, key, pr["token"]):
-                        if setting(db, "finished/" + key) == pr["sha"]:
-                            count += 1
                         continue
                     follow_retries(db, key, pr)
                     if pr["state"] != "OPEN":
@@ -1686,7 +1672,6 @@ def configure(db, command, value=None, show_summary=True):
                 added = db.execute("INSERT OR IGNORE INTO watchlist(pr,token,cursor) VALUES (?,?,?)",
                                    (key, os.urandom(8).hex(), cursor)).rowcount
                 if added:
-                    put(db, "rewatched-green/" + key, setting(db, "finished/" + key))
                     db.execute("UPDATE prs SET open=0,marker='' WHERE pr=?", (key,))
                     notice(db, key, "Added to watchlist")
                     if not count:
@@ -1699,7 +1684,6 @@ def configure(db, command, value=None, show_summary=True):
                 if db.execute("DELETE FROM watchlist WHERE pr=?", (key,)).rowcount:
                     db.execute("UPDATE retry_runs SET state='unwatched',updated=? WHERE pr=? AND state IN ('requested','running')",
                                (int(time.time()), key))
-                    put(db, "finished/" + key, "")
                     notice(db, key, "Removed from watchlist")
                     if count == 1:
                         put(db, "enabled", 0)

@@ -511,27 +511,24 @@ class WatchlistTests(unittest.TestCase):
         watcher.sample(self.db)
         gh.assert_not_called()
 
-    def test_green_finishes_once_and_explicit_rewatch_waits_for_another_cycle(self):
-        self.select()
+    def test_green_stays_watched_across_commits_until_explicit_unwatch(self):
+        token = self.select()
         self.pr.update(ci="SUCCESS", failed_checks=0, pending_checks=0)
         watcher.tick(self.db)
-        self.assertEqual(self.status()["prs"], [])
-        self.assertIn("Watch finished", self.status()["activity"][0]["message"])
-        with patch.object(watcher, "sample_batch") as batch:
-            watcher.sample(self.db)
-            batch.assert_not_called()
-        token = self.select()
-        watcher.tick(self.db)
-        self.assertEqual(self.status()["prs"][0]["sha"], "sha1")
+        self.assertTrue(watcher.active(self.db, KEY, token))
+        self.pr.update(sha="sha2")
         self.pr.update(ci="PENDING", pending_checks=1)
         watcher.tick(self.db)
         watcher.observe_pr(self.db, KEY, dict(self.pr, token=token, ci="SUCCESS", pending_checks=0, observed_at=0), "alice")
         self.assertEqual(self.status()["prs"][0]["ci"], "PENDING")
         self.pr.update(ci="SUCCESS", pending_checks=0)
         watcher.tick(self.db)
+        self.assertEqual(self.status()["prs"][0]["sha"], "sha2")
+        self.assertEqual(self.status()["prs"][0]["ci"], "SUCCESS")
+        self.configure("unwatch", KEY)
         self.assertEqual(self.status()["prs"], [])
 
-    def test_green_waits_for_verified_counts_and_retry_completion(self):
+    def test_green_remains_selected_after_retry_completion(self):
         token = self.select()
         pr = dict(self.pr, token=token, ci="SUCCESS")
         watcher.publish_checks(self.db, KEY, pr, 1)
@@ -543,7 +540,7 @@ class WatchlistTests(unittest.TestCase):
         self.assertTrue(watcher.active(self.db, KEY, token))
         self.db.execute("UPDATE retry_runs SET state='passed'")
         watcher.publish_checks(self.db, KEY, pr, 3)
-        self.assertFalse(watcher.active(self.db, KEY, token))
+        self.assertTrue(watcher.active(self.db, KEY, token))
         self.assertEqual(self.status()["retry_totals"], {"passed":1})
 
     def test_manual_refresh_checks_settled_prs_and_updates_retry_totals(self):
