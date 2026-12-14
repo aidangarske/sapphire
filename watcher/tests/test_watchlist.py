@@ -418,6 +418,65 @@ class WatchlistTests(unittest.TestCase):
         self.assertIn("Code regression (130)", ping.call_args.args[1])
         self.assertIn("src/example.c:18", ping.call_args.args[1])
 
+    def test_truncated_smoke_failure_reaches_classifier_and_copy_report(self):
+        lines = [
+            "BUILD FAIL test_example", "      231 |     example(ssl, &ca);",
+            "          |     ^~~~~~~", "    ./src/example.c:42:12: note: declared here",
+            "       42 | static int example(SSL* ssl, Buffer* ca, byte flags)",
+            "white-box smoke: 118 passed, 12 not built here, 0 failed",
+            "REGRESSION: these built and passed before and do not now:", "    test_example",
+            "note: newly passing, run --update to record:", "    test_new",
+            "##[error]Process completed with exit code 1."]
+        raw = ["2026-12-14T20:00:00.000Z " + line for line in lines]
+        signals = watcher.diagnostics(raw)
+        self.assertEqual(set(signals[0]), {watcher.BASELINE_BUILD})
+        self.assertTrue(signals[1])
+        self.assertIn("231: example(ssl, &ca)", signals[2])
+        self.assertIn("example.c:42:12", signals[2])
+        self.assertNotIn("test_new", signals[2])
+        self.assertFalse(watcher.diagnostics(lines[:6])[1])
+        different = [line.replace("    test_example", "    test_other") for line in lines]
+        self.assertFalse(watcher.diagnostics(different)[1])
+        self.assertEqual(set(watcher.diagnostics(["no space left on device"] + lines)[0]), {"runner disk full"})
+        runtime = [line.replace("BUILD FAIL test_example", "FAIL test_example") for line in lines]
+        self.assertIn(watcher.BASELINE_TEST, watcher.diagnostics(runtime)[0])
+
+        token = self.select()
+        pr = dict(self.pr, token=token, failed_checks=1, pending_checks=0)
+        watcher.publish_checks(self.db, KEY, pr, 1)
+        job = dict(id="2", provider="github-actions", name="White-box smoke", hints=[],
+                   annotations=0, conclusion="failure", url="https://github.com/x/y/actions/runs/9/job/2")
+        self.use("log_evidence", return_value=signals)
+        self.use("related", return_value="")
+        self.use("recovered_before", return_value=False)
+        retry = self.use("retry")
+        watcher.api.side_effect = lambda path: (dict(head_sha="sha1", run_attempt=1, run_id=9,
+            name=job["name"], conclusion="failure", html_url=job["url"]) if "/jobs/" in path else
+            dict(head_sha="sha1", run_attempt=1, workflow_id=3, status="completed"))
+        watcher.analyze.side_effect = None
+        watcher.analyze.return_value = ("regression", "A previously passing test stopped compiling.")
+        watcher.diagnose_actions(self.db, KEY, pr, [], [job], [3, 6])
+        self.assertEqual(watcher.analyze.call_args.args[0]["diagnostics"], [watcher.BASELINE_BUILD])
+        finding, = watcher.findings_for(self.db, KEY, "sha1")
+        self.assertEqual((finding["verdict"], finding["evidence"]), ("regression", signals[2]))
+        self.assertIn("231: example(ssl, &ca)", watcher.ci_context(self.db, KEY, "sha1"))
+        retry.assert_not_called()
+
+    def test_upgrade_reopens_only_current_uncertain_smoke_reports_once(self):
+        self.select()
+        watcher.tick(self.db)
+        self.db.execute("DELETE FROM settings WHERE key='smoke-baseline-diagnostics-v1'")
+        inconclusive = "White-box smoke: uncertain | No diagnostics."
+        self.db.executemany("INSERT INTO triage VALUES (?,?,?,?)", [
+            (KEY, "sha1", "2", inconclusive), (KEY, "old", "2", inconclusive),
+            (KEY, "sha1", "3", "White-box smoke: regression | Compile failed."),
+            (KEY, "sha1", "status/2", inconclusive)])
+        watcher.db_open().close()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM triage").fetchone()[0], 3)
+        self.db.execute("INSERT INTO triage VALUES (?,?,?,?)", (KEY, "sha1", "2", inconclusive))
+        watcher.db_open().close()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM triage").fetchone()[0], 4)
+
     def test_different_signatures_and_unverified_samples_stay_separate(self):
         jobs = [dict(id=str(i), conclusion="failure", url="https://github.com/x/y/actions/runs/8/job/" + str(i),
                      name="test"+str(i), hints=["test.c:%d: error: example" % (i%2 + 1)]) for i in range(8)]

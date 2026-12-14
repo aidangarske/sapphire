@@ -221,6 +221,17 @@ def db_open(readonly=False):
         CREATE TABLE IF NOT EXISTS retries (pr TEXT, sha TEXT, check_key TEXT, signature TEXT,
             job TEXT, PRIMARY KEY(pr,sha,job));
     """)
+    # Old workers saved a terminal "uncertain" result for smoke logs that used
+    # BUILD FAIL. Let the normal poll revisit those jobs once on watched heads.
+    if not setting(db, "smoke-baseline-diagnostics-v1"):
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if not setting(db, "smoke-baseline-diagnostics-v1"):
+                db.execute("""DELETE FROM triage WHERE job NOT GLOB '*[^0-9]*'
+                    AND lower(report) LIKE '%white-box smoke%' AND report LIKE '%: uncertain | %'
+                    AND EXISTS (SELECT 1 FROM prs JOIN watchlist USING(pr)
+                        WHERE prs.pr=triage.pr AND prs.sha=triage.sha AND prs.open=1)""")
+                put(db, "smoke-baseline-diagnostics-v1", 1)
     return db
 
 
@@ -363,7 +374,9 @@ PATTERNS = (
     ("CI account or quota blocked", r"account is locked|spending limit|billing.{0,70}(?:blocked|failed|limit)"),
 )
 INFRA = {name for name, _ in PATTERNS[:4]}
-CODE = {name for name, _ in PATTERNS[4:-1]}
+BASELINE_BUILD = "previously passing test no longer builds"
+BASELINE_TEST = "previously passing test now fails"
+CODE = {name for name, _ in PATTERNS[4:-1]} | {BASELINE_BUILD, BASELINE_TEST}
 
 
 def log_evidence(repo, job_id, hints=()):
@@ -376,16 +389,55 @@ def log_evidence(repo, job_id, hints=()):
     return diagnostics(lines, hints)
 
 
+def smoke_baseline(lines):
+    # A missing baseline entry names the test that used to pass. Build skips
+    # and the separately listed newly passing tests are normal for this harness.
+    try:
+        start = lines.index("REGRESSION: these built and passed before and do not now:") + 1
+    except ValueError:
+        return None
+    missing = set()
+    for line in lines[start:]:
+        if not re.fullmatch(r"[ \t]+[\w.-]+", line):
+            break
+        missing.add(line.strip())
+    for index, line in enumerate(lines[:start]):
+        marker = re.fullmatch(r"(BUILD FAIL|FAIL) ([\w.-]+)", line)
+        if not marker or marker[2] not in missing:
+            continue
+        # The harness prints only the tail of GCC's diagnostic. Keep the source
+        # line and declaration site even if the primary error was truncated.
+        context = [line]
+        for detail in lines[index + 1:index + 6]:
+            if not detail.startswith((" ", "\t")):
+                break
+            source = re.fullmatch(r"\s*(\d+)\s*\|\s*(\S.*)", detail)
+            if source:
+                context.append(source[1] + ": " + source[2])
+            elif re.search(r":\d+(?::\d+)?: (?:note|(?:fatal )?error):", detail):
+                context.append(detail.strip())
+        return (BASELINE_BUILD if marker[1] == "BUILD FAIL" else BASELINE_TEST,
+                jenkins.excerpt(" · ".join(context))[:480])
+    return None
+
+
 def diagnostics(lines, hints=()):
     found = {}
+    # Remove the timestamp separator without discarding the harness indentation.
+    lines = [re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "",
+                    re.sub(r"^\d{4}-\d\d-\d\dT\S+[ \t]?", "", line))
+             for line in lines]
     for line in lines + list(hints):
-        line = re.sub(r"^\d{4}-\d\d-\d\dT\S+\s*", "", line)
-        line = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", line)
         if line.startswith("##[group]") or line.lstrip().startswith(("echo ", "+ echo ")):
             continue
         for label, pattern in PATTERNS:
             if label not in found and re.search(pattern, line, re.I):
                 found[label] = clean(line.strip())[:300]
+    baseline = smoke_baseline(lines)
+    # A harness can also lose its runner or fail to fetch a dependency. In that
+    # case a missing baseline entry is a consequence, not a second code signal.
+    if baseline and (not INFRA.intersection(found) or CODE.intersection(set(found) - {"build command failed"})):
+        found[baseline[0]] = baseline[1]
     if not found:
         candidates = list(hints) + [line.split("##[error]", 1)[1] for line in lines if "##[error]" in line]
         fallback = next((clean(line)[:240] for line in candidates if line and
@@ -398,6 +450,8 @@ def diagnostics(lines, hints=()):
     primary = next((name for name in strong if name in CODE), strong[0])
     diagnostic = found[primary]
     normalized = re.sub(r"\b[0-9a-f]{8,40}\b|/home/runner/work/[^ ]+/|\b\d+\.\d+s\b", "", diagnostic)
+    if baseline and primary != baseline[0]:
+        diagnostic += " · " + baseline[1]
     return found, hashlib.sha256(normalized.encode()).hexdigest(), diagnostic
 
 
@@ -1727,7 +1781,7 @@ def grouped_findings(reports):
             decision = next((f for f in fields[1:] if f.startswith(guards)), "")
             # The worker's reason is followed by optional job step, diagnostic, action and URL.
             # Prefer the concrete diagnostic when several jobs failed on the same line.
-            evidence = next((f for f in fields[1:] if any(re.search(pattern, f, re.I)
+            evidence = next((f for f in fields[1:] if f.startswith(("BUILD FAIL ", "FAIL ")) or any(re.search(pattern, f, re.I)
                              for _, pattern in PATTERNS)), "")
             provider = next((f for f in fields[1:] if f.startswith("Provider evidence: ")), "")
             if provider:
