@@ -2,10 +2,11 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "protocol": {"type": "string", "enum": ["pr-ci-watcher/v1"]},
+    "protocol": {"type": "string", "enum": ["pr-ci-watcher/v2"]},
     "request_id": {"type": "string"},
     "classification": {"type": "string", "enum": ["regression", "infrastructure", "flake", "upstream", "uncertain"]},
-    "report": {"type": "string"}
+    "report": {"type": "string"},
+    "evidence_line": {"type": "string"}
   },
-  "required": ["protocol", "request_id", "classification", "report"]
+  "required": ["protocol", "request_id", "classification", "report", "evidence_line"]
 }

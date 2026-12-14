@@ -27,7 +27,7 @@ import jenkins_evidence as jenkins
 
 STATE = Path(os.environ.get("PR_WATCHER_STATE", Path.home() / ".local/state/pr-router"))
 SKILL_DIR = Path(__file__).resolve().parent.parent / "skills/pr-ci-watcher"
-PROTOCOL = "pr-ci-watcher/v1"
+PROTOCOL = "pr-ci-watcher/v2"
 MODELS = {"codex": "gpt-5.6-luna", "claude": "haiku"}
 BAD = {"failure", "timed_out", "action_required", "startup_failure", "stale"}
 BOTS = {"copilot", "copilot-pull-request-reviewer", "copilot-swe-agent", "wolfssl-fenrir-bot",
@@ -221,17 +221,16 @@ def db_open(readonly=False):
         CREATE TABLE IF NOT EXISTS retries (pr TEXT, sha TEXT, check_key TEXT, signature TEXT,
             job TEXT, PRIMARY KEY(pr,sha,job));
     """)
-    # Old workers saved a terminal "uncertain" result for smoke logs that used
-    # BUILD FAIL. Let the normal poll revisit those jobs once on watched heads.
-    if not setting(db, "smoke-baseline-diagnostics-v1"):
+    # Retry old label-only diagnoses on current watched Actions jobs once.
+    if not setting(db, "actions-log-evidence-v2"):
         with db:
             db.execute("BEGIN IMMEDIATE")
-            if not setting(db, "smoke-baseline-diagnostics-v1"):
+            if not setting(db, "actions-log-evidence-v2"):
                 db.execute("""DELETE FROM triage WHERE job NOT GLOB '*[^0-9]*'
-                    AND lower(report) LIKE '%white-box smoke%' AND report LIKE '%: uncertain | %'
+                    AND report LIKE '%: uncertain | %'
                     AND EXISTS (SELECT 1 FROM prs JOIN watchlist USING(pr)
                         WHERE prs.pr=triage.pr AND prs.sha=triage.sha AND prs.open=1)""")
-                put(db, "smoke-baseline-diagnostics-v1", 1)
+                put(db, "actions-log-evidence-v2", 1)
     return db
 
 
@@ -379,14 +378,93 @@ BASELINE_TEST = "previously passing test now fails"
 CODE = {name for name, _ in PATTERNS[4:-1]} | {BASELINE_BUILD, BASELINE_TEST}
 
 
-def log_evidence(repo, job_id, hints=()):
+def actions_output(line):
+    line = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", line)
+    return re.sub(r"^\d{4}-\d\d-\d\dT\S+[ \t]?", "", line)
+
+
+def actions_evidence(lines, hints=()):
+    # Run commands, setup environment, checkout credentials and post-job cleanup
+    # are not test output. Restrict all excerpts (including regex hits) to output.
+    lines = [actions_output(raw) for raw in lines]
+    # Combined archive logs also contain successful steps (including negative
+    # tests emitting expected errors). Prefer the command that actually exited.
+    command = 0
+    for i, line in enumerate(lines):
+        if line.startswith("##[group]Run "):
+            command = i
+        elif line.startswith("##[error]Process completed with exit code"):
+            lines = lines[command:i]
+            break
+    output = []
+    setup = False
+    private_key = False
+    for line in lines:
+        if line.startswith("Post job cleanup."):
+            break
+        if line.startswith("##[group]Run "):
+            setup = True
+        if line.startswith("##[endgroup]"):
+            setup = False
+            continue
+        if "-----BEGIN " in line and "PRIVATE KEY-----" in line:
+            private_key = True
+        if private_key:
+            private_key = "-----END " not in line
+            continue
+        if setup or line.startswith(("[command]", "##[group]", "##[warning]")):
+            continue
+        if line.startswith("##[error]Process completed with exit code"):
+            break
+        if (not line.strip() or line.lstrip().startswith(("echo ", "+ ", "Run "))
+                or re.match(r"^\s*(?:export\s+)?[A-Z_][A-Z_0-9]*=(?!=)", line)
+                or re.fullmatch(r"\s*[A-Za-z0-9+/=]{48,}\s*", line)
+                or re.search(r"(?i)\b(?:bearer|basic)\s+[\w.+/=-]{8,}|://\S+[?@]|\b(?:set-cookie|cookie):|"
+                             r"--(?:password|token|api-key)\s+\S+", line)):
+            continue
+        safe = jenkins.excerpt(line)
+        if safe == "[credential-bearing line omitted]":
+            continue
+        safe = re.sub(r"\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{40,}\b", "[redacted]", safe)
+        output.append(safe)
+    labels, sig, excerpt = diagnostics(output, [jenkins.excerpt(h) for h in hints])
+    # Include neighbours of the first diagnostic and the last output before exit.
+    # The latter lets the worker read unfamiliar harness formats without a regex.
+    anchor = next((i for i, row in enumerate(output) if excerpt and
+                   (row.strip() == excerpt or excerpt.startswith(row.strip() + " · "))), None)
+    indices = list(range(max(0, len(output) - 12), len(output)))
+    if anchor is not None:
+        indices = list(range(max(0, anchor - 2), min(len(output), anchor + 6))) + indices
+    context = list(dict.fromkeys(output[i].strip()[:240] for i in dict.fromkeys(indices)))
+    return labels, sig, excerpt, context[:16]
+
+
+def log_evidence(repo, job_id, hints=(), step=None):
     with tempfile.TemporaryFile() as fh:
         proc = subprocess.run(["gh", "api", "repos/%s/actions/jobs/%d/logs" % (repo, job_id)],
                               stdout=fh, stderr=subprocess.DEVNULL, timeout=45)
-        end = fh.tell()
+        if proc.returncode:
+            return (*diagnostics([], hints), None)
+        # Completed steps have UTC timestamps. Select the failing step even if
+        # a long upload or teardown pushed its output outside the job's tail.
+        if step and step.get("started_at") and step.get("completed_at"):
+            start, end = (step[k][:19].encode() for k in ("started_at", "completed_at"))
+            fh.seek(0)
+            bounded = bytearray()
+            for raw in fh:
+                stamp = raw[:19]
+                if stamp > end and re.match(rb"\d{4}-\d\d-\d\dT", stamp):
+                    break
+                if start <= stamp <= end:
+                    bounded.extend(raw[-384000:])
+                    if len(bounded) > 768000:
+                        del bounded[:-384000]
+            if bounded:
+                return actions_evidence(bounded[-384000:].decode(errors="replace").splitlines(), hints)
+        end = fh.seek(0, os.SEEK_END)
         fh.seek(max(0, end - 384000))
         lines = fh.read().decode(errors="replace").splitlines()
-    return diagnostics(lines, hints)
+    return actions_evidence(lines, hints)
 
 
 def smoke_baseline(lines):
@@ -507,7 +585,26 @@ def analyze(facts, db, key, token, backend, request_id):
             or answer["classification"] not in schema["properties"]["classification"]["enum"]
             or not isinstance(answer["report"], str) or not answer["report"].strip()):
         raise ValueError("CI response did not match the watcher request")
-    return answer["classification"], textwrap.shorten(clean(answer["report"]), 240, placeholder="...")
+    return grounded_answer(facts, answer)
+
+
+def grounded_answer(facts, answer):
+    verdict = answer["classification"]
+    reason = textwrap.shorten(jenkins.excerpt(answer["report"]), 240, placeholder="...")
+    if "log_excerpt" in facts and verdict in ("regression", "infrastructure"):
+        citation = answer.get("evidence_line")
+        if (not isinstance(citation, str) or citation not in facts["log_excerpt"] or
+                len(citation.strip()) < 6 or re.fullmatch(
+                    r"(?:##\[error\])?(?:(?:error|failure|failed)[:. !]*|.*\bexit (?:code|status)\s*[:=]?\s*\d+[. !]*)",
+                    citation, re.I)):
+            return "uncertain", "The worker could not cite a diagnostic from the failed step."
+        # Keep its exact support alongside the synopsis, also on a cache hit.
+        reason += " — " + citation
+    return verdict, reason.replace(" | ", " │ ")
+
+
+def failed_step(job):
+    return next((step for step in job.get("steps", []) if step["conclusion"] in BAD), {})
 
 
 def related(repo, pr, peers, workflow_id, name, signature):
@@ -533,7 +630,7 @@ def related(repo, pr, peers, workflow_id, name, signature):
     for rid, origin in list(samples.items())[:5]:
         for job in pages("repos/%s/actions/runs/%d/jobs?filter=latest" % (repo, rid), "jobs"):
             if job["name"] == name and job["conclusion"] in BAD:
-                if log_evidence(repo, job["id"])[1] == signature:
+                if log_evidence(repo, job["id"], step=failed_step(job))[1] == signature:
                     return "%s: %s" % (origin, job["html_url"])
     return ""
 
@@ -549,7 +646,7 @@ def recovered_before(repo, workflow_id, job_name, signature):
         prefix = "repos/%s/actions/runs/%d/attempts/" % (repo, item["id"])
         for n, expected in ((attempt, {"success"}), (attempt - 1, BAD)):
             if not any(j["name"] == job_name and j["conclusion"] in expected
-                       and (n == attempt or log_evidence(repo, j["id"])[1] == signature)
+                       and (n == attempt or log_evidence(repo, j["id"], step=failed_step(j))[1] == signature)
                        for j in pages(prefix + "%d/jobs" % n, "jobs")):
                 break
         else:
@@ -698,7 +795,7 @@ def recent_workers(db, key=None):
 def assess(db, key, pr, facts, budget, job="CI check"):
     cache_facts = {k: v for k, v in facts.items() if k != "group_size"}
     backend = setting(db, "backend", "codex")
-    fact_key = json.dumps([PROTOCOL, MODELS[backend], cache_facts], sort_keys=True)
+    fact_key = hashlib.sha256(json.dumps([PROTOCOL, MODELS[backend], cache_facts], sort_keys=True).encode()).hexdigest()
     cached = db.execute("SELECT verdict,reason FROM assessments WHERE evidence=?", (fact_key,)).fetchone()
     if cached:
         verdict, reason = cached
@@ -732,6 +829,10 @@ def assess(db, key, pr, facts, budget, job="CI check"):
 def job_report(db, key, pr, peers, check, budget, signals=None, details=None, group_size=1):
     repo = pr["repo"]
     jid = check["id"]
+    wait_key = "actions-log-wait/" + str(jid)
+    fetch_attempt, next_fetch = map(int, setting(db, wait_key, "0 0").split())
+    if time.time() < next_fetch:
+        return None
     job = api("repos/%s/actions/jobs/%d" % (repo, jid))
     wr = api("repos/%s/actions/runs/%d" % (repo, job["run_id"]))
     if (job.get("head_sha") != pr["sha"] or wr["head_sha"] != pr["sha"]
@@ -743,11 +844,23 @@ def job_report(db, key, pr, peers, check, budget, signals=None, details=None, gr
         hints.extend(a.get("message") or "" for a in api(
             "repos/%s/check-runs/%d/annotations?per_page=30" % (repo, jid))
                      if a.get("annotation_level") == "failure")
-    labels, signature, excerpt = signals or log_evidence(repo, jid, hints)
-    if wr["status"] != "completed" and not signature:
+    failed = failed_step(job)
+    if signals is None or len(signals) == 3:
+        # Even a recognized check annotation can be just a wrapper. Get one
+        # representative job's real log unless the matrix archive supplied it.
+        signals = log_evidence(repo, jid, hints, failed)
+    labels, signature, excerpt, context = signals
+    if context is None and not signature and fetch_attempt < 2:
+        delay = (30, 120)[fetch_attempt]
+        put(db, wait_key, "%d %d" % (fetch_attempt + 1, time.time() + delay))
+        progress(db, key, pr, "Waiting %d seconds to fetch the GitHub job log again" % delay)
+        return None
+    if wr["status"] != "completed" and not signature and not context:
         progress(db, key, pr, "Waiting for the workflow to finish and publish diagnostics")
         return None
-    step = next((s["name"] for s in job.get("steps", []) if s["conclusion"] in BAD), "")
+    if fetch_attempt:
+        db.execute("DELETE FROM settings WHERE key=?", (wait_key,))
+    step = failed.get("name", "")
     progress(db, key, pr, "Comparing this failure with other commits and previous retries")
     shared = related(repo, pr, peers, wr["workflow_id"], job["name"], signature)
     flaky = bool(signature) and not shared and recovered_before(repo, wr["workflow_id"], job["name"], signature)
@@ -759,6 +872,10 @@ def job_report(db, key, pr, peers, check, budget, signals=None, details=None, gr
              "conclusion": job["conclusion"]}
     if signature:
         facts["diagnostic_signature"] = signature
+    if context:
+        facts["log_excerpt"] = context
+    elif context is None:
+        facts["log_access"] = "GitHub did not return the job log"
     if group_size > 1:
         facts["group_size"] = group_size
     answer = assess(db, key, pr, facts, budget, job["name"])
@@ -767,7 +884,7 @@ def job_report(db, key, pr, peers, check, budget, signals=None, details=None, gr
     verdict, reason = answer
     if shared:
         verdict, reason = "upstream", "Same job and diagnostic on " + shared
-    elif verdict == "regression" and not CODE.intersection(specific):
+    elif verdict == "regression" and not (context or CODE.intersection(specific)):
         verdict, reason = "uncertain", "The available diagnostic does not establish a code regression."
     elif verdict == "upstream" or (verdict == "flake" and not flaky):
         verdict, reason = "uncertain", "No matching failure on an independent head or successful retry verifies this cause."
@@ -779,12 +896,23 @@ def job_report(db, key, pr, peers, check, budget, signals=None, details=None, gr
             progress(db, key, pr, "Waiting for the workflow to finish before requesting a retry")
             return None
         action = retry(db, key, pr, job, wr, str(wr["workflow_id"]) + "/" + job["name"], signature)
+    elif verdict == "regression":
+        action = "Fix needed · a retry is not recommended"
+    elif verdict == "upstream":
+        action = "Upstream issue · retest after the shared failure clears"
+    elif verdict == "infrastructure" and context and not CODE.intersection(specific):
+        action = "Retest recommended · automatic retry requires a verified infrastructure signal"
     elif verdict in ("flake", "infrastructure"):
         action = "retry held: insufficient evidence for a safe rerun"
+    elif verdict == "uncertain" and context is None:
+        action = "No retest recommendation · GitHub job log unavailable"
+    if context and verdict == "regression" and not signature:
+        signature = hashlib.sha256(reason.encode()).hexdigest()
     if details is not None:
         validated = bool(signature and (shared or infra or (verdict == "flake" and flaky) or
-                          (verdict == "regression" and CODE.intersection(specific))))
-        details.update(signature=signature, excerpt=excerpt, reason=reason, verdict=verdict, retryable=eligible)
+                          (verdict == "regression" and (context or CODE.intersection(specific)))))
+        details.update(signature=signature, excerpt=excerpt, reason=reason, verdict=verdict, retryable=eligible,
+                       action=action)
         if validated:
             details["confirmed"] = (signature, verdict, reason + (" · " + excerpt[:160] if excerpt else ""))
     return " | ".join(x for x in (verdict, reason, step, excerpt, action, job.get("html_url")) if x)
@@ -1152,8 +1280,8 @@ def archive_diagnostics(archive, jobs):
         remaining -= options[0].file_size
         with archive.open(options[0]) as log:
             log.seek(max(0, options[0].file_size - 65536))
-            signals = diagnostics(log.read(65536).decode(errors="replace").splitlines())
-        if signals[1]:
+            signals = actions_evidence(log.read(65536).decode(errors="replace").splitlines())
+        if signals[1] or signals[3]:
             evidence[j["id"]] = signals
     return evidence
 
@@ -1174,8 +1302,14 @@ def failure_groups(pr, jobs):
     for j in jobs:
         signals = evidence.get(j["id"])
         # An unverified workflow bucket is sampled. Its siblings never inherit a verified verdict.
-        group = ("diagnostic", signals[1], tuple(sorted(signals[0])), j["conclusion"]) if signals else (
-            "workflow", run_id(j) or j["id"], j["conclusion"])
+        if signals and signals[1]:
+            group = ("diagnostic", signals[1], tuple(sorted(signals[0])), j["conclusion"])
+        elif signals:
+            # Identical excerpt from two failed jobs needs one AI read even
+            # when the harness has no known diagnostic pattern.
+            group = ("output", tuple(signals[3]), j["conclusion"])
+        else:
+            group = ("workflow", run_id(j) or j["id"], j["conclusion"])
         groups.setdefault(group, []).append(j)
     return groups.values(), evidence
 
@@ -1211,13 +1345,17 @@ def diagnose_actions(db, key, pr, peers, jobs, budget):
         budget[1] -= 1
         if exact:
             j, report, details = results[0]
+            grouped_signature = evidence[first["id"]][1]
+            if grouped_signature and details.get("signature") != grouped_signature:
+                continue
             if len(members) > 1:
                 notice(db, key, "%s · %d jobs share a diagnostic · %s" % (
                     pr["sha"][:8], len(members), details.get("excerpt", "")[:200]))
             if details.get("verdict") in ("regression", "upstream", "uncertain", "infrastructure") and not details.get("retryable"):
                 records = []
                 for other in members[1:]:
-                    fields = (details["verdict"], details["reason"], evidence[other["id"]][2], other["url"])
+                    fields = (details["verdict"], details["reason"], evidence[other["id"]][2],
+                              details.get("action", ""), other["url"])
                     records.append((other["id"], other["name"], " | ".join(filter(None, fields)), None,
                                     details.get("confirmed"), False))
                 if records:
@@ -1777,7 +1915,7 @@ def grouped_findings(reports):
             fields = report[match.end():].split(" | ")
             reason = fields[0]
             guards = ("retry held:", "retry limit reached", "repeated failure signature", "workflow changed",
-                      "workflow belongs", "workflow trigger", "PR closed, changed head", "watch stopped", "Manual Jenkins retest:", "Manual retest at", "Fix needed ·", "Manual investigation ·", "Upstream issue ·")
+                      "workflow belongs", "workflow trigger", "PR closed, changed head", "watch stopped", "Manual Jenkins retest:", "Manual retest at", "Fix needed ·", "Manual investigation ·", "Upstream issue ·", "Retest recommended ·", "No retest recommendation ·")
             decision = next((f for f in fields[1:] if f.startswith(guards)), "")
             # The worker's reason is followed by optional job step, diagnostic, action and URL.
             # Prefer the concrete diagnostic when several jobs failed on the same line.

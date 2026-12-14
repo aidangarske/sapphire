@@ -25,6 +25,8 @@ The optional [PR watcher skill](../watcher/skills/pr-ci-watcher) teaches an inte
 
 Open the PR’s CI report or the Watcher tab to see the current stage. A queued failure is waiting for a poll. A running worker shows the backend, job, elapsed time and its 90-second response timeout. Evidence collection, GitHub backoff and workflow completion have separate waits, so total investigation time can vary.
 
+For GitHub Actions, Sapphire sends the selected AI a short, redacted excerpt from the failed step. The report cites the log line behind a code fix or infrastructure diagnosis. A retry recommendation can still require manual action when the watcher cannot verify that an automatic rerun is appropriate.
+
 Click **Agent sessions** or press `s` in Watcher or a PR report. Open a run to see the grouped evidence sent to Codex or Claude and its returned diagnosis. Sapphire keeps these local records for up to 30 days; the viewer lists the most recent 80. The actual retry decision and outcome are in the PR report. Run `sapphire watcher sessions 'owner/repo#123'` for the same history in a shell. Recording starts with this version.
 
 ## Optional wolfSSL Jenkins access

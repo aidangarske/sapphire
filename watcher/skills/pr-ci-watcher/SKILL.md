@@ -9,4 +9,4 @@ Read new activity with `sapphire watcher inbox --after N`. Save the returned cur
 
 When asked to monitor a PR, use `sapphire watcher watch 'owner/repo#123'`. To stop, use `unwatch` with the same ID. Keep monitoring after CI passes until the operator unwatches the PR. `sapphire watcher limit 0` enables reports only. Operators request Jenkins retests manually.
 
-For a `pr-ci-watcher/v1` classification request, follow [the classification instructions](classify.md) and return the [structured response](response.schema.json). Both backends receive those files directly.
+For a `pr-ci-watcher/v2` classification request, follow [the classification instructions](classify.md) and return the [structured response](response.schema.json). Both backends receive those files directly.

@@ -428,7 +428,7 @@ class WatchlistTests(unittest.TestCase):
             "note: newly passing, run --update to record:", "    test_new",
             "##[error]Process completed with exit code 1."]
         raw = ["2026-12-14T20:00:00.000Z " + line for line in lines]
-        signals = watcher.diagnostics(raw)
+        signals = watcher.actions_evidence(raw)
         self.assertEqual(set(signals[0]), {watcher.BASELINE_BUILD})
         self.assertTrue(signals[1])
         self.assertIn("231: example(ssl, &ca)", signals[2])
@@ -457,6 +457,7 @@ class WatchlistTests(unittest.TestCase):
         watcher.analyze.return_value = ("regression", "A previously passing test stopped compiling.")
         watcher.diagnose_actions(self.db, KEY, pr, [], [job], [3, 6])
         self.assertEqual(watcher.analyze.call_args.args[0]["diagnostics"], [watcher.BASELINE_BUILD])
+        self.assertIn("231 |     example(ssl, &ca);", watcher.analyze.call_args.args[0]["log_excerpt"])
         finding, = watcher.findings_for(self.db, KEY, "sha1")
         self.assertEqual((finding["verdict"], finding["evidence"]), ("regression", signals[2]))
         self.assertIn("231: example(ssl, &ca)", watcher.ci_context(self.db, KEY, "sha1"))
@@ -465,7 +466,7 @@ class WatchlistTests(unittest.TestCase):
     def test_upgrade_reopens_only_current_uncertain_smoke_reports_once(self):
         self.select()
         watcher.tick(self.db)
-        self.db.execute("DELETE FROM settings WHERE key='smoke-baseline-diagnostics-v1'")
+        self.db.execute("DELETE FROM settings WHERE key='actions-log-evidence-v2'")
         inconclusive = "White-box smoke: uncertain | No diagnostics."
         self.db.executemany("INSERT INTO triage VALUES (?,?,?,?)", [
             (KEY, "sha1", "2", inconclusive), (KEY, "old", "2", inconclusive),
@@ -476,6 +477,94 @@ class WatchlistTests(unittest.TestCase):
         self.db.execute("INSERT INTO triage VALUES (?,?,?,?)", (KEY, "sha1", "2", inconclusive))
         watcher.db_open().close()
         self.assertEqual(self.db.execute("SELECT count(*) FROM triage").fetchone()[0], 4)
+
+    def test_unrecognized_output_can_support_a_fix_or_manual_retest(self):
+        pr = dict(self.pr, token=self.select())
+        watcher.api.side_effect = lambda path: (dict(head_sha="sha1", run_attempt=1, run_id=9,
+            name="integration", conclusion="failure") if "/jobs/" in path else
+            dict(head_sha="sha1", run_attempt=1, workflow_id=3, status="completed"))
+        self.use("related", return_value="")
+        retry = self.use("retry")
+        log = self.use("log_evidence")
+        cases = [
+            ("regression", "widget decoder expected 32 bytes but received 17", "Fix needed"),
+            ("infrastructure", "Build host preempted by the batch scheduler", "Retest recommended"),
+        ]
+        for verdict, line, action in cases:
+            log.return_value = watcher.actions_evidence([
+                "##[group]Run a command", "env:", "    HIDDEN: confidential", "##[endgroup]",
+                "Authorization: Bearer credential", "-----BEGIN RSA PRIVATE KEY-----", "private-key-body",
+                "-----END RSA PRIVATE KEY-----", line, "##[error]Process completed with exit code 1.",
+                "Post job cleanup.", "unrelated step output"])
+            def classify(facts, *_):
+                self.assertEqual(facts["log_excerpt"], [line])
+                self.assertEqual(facts["diagnostics"], [])
+                return watcher.grounded_answer(facts, dict(classification=verdict, report="Observed failure.",
+                                                          evidence_line=line))
+            watcher.analyze.side_effect = classify
+            result = watcher.job_report(self.db, KEY, pr, [], {"id": 2}, [1, 1])
+            self.assertTrue(result.startswith(verdict + " | "))
+            self.assertIn(action, result)
+            self.assertIn(line, result)
+        retry.assert_not_called()
+        for quote in ("invented output", "exit code 1"):
+            verdict, _ = watcher.grounded_answer({"log_excerpt": [line, "exit code 1"]},
+                dict(classification="regression", report="Broken.", evidence_line=quote))
+            self.assertEqual(verdict, "uncertain")
+
+    def test_log_reader_selects_failed_step_before_a_long_teardown(self):
+        step = dict(started_at="2026-12-14T20:01:00Z", completed_at="2026-12-14T20:01:03Z")
+        def download(args, stdout, **kwargs):
+            stdout.write(b"2026-12-14T20:00:00.123Z setup.c:5: error: unrelated\n"
+                         b"2026-12-14T20:01:02.123Z expected seven records, received one\n"
+                         b"2026-12-14T20:01:03.123Z ##[error]Process completed with exit code 1.\n" +
+                         b"2026-12-14T20:02:00.123Z post-step output\n" * 12000)
+            return watcher.subprocess.CompletedProcess(args, 0)
+        with patch.object(watcher.subprocess, "run", side_effect=download):
+            labels, _, _, context = watcher.log_evidence("example/repo", 42, step=step)
+        self.assertEqual((labels, context), ({}, ["expected seven records, received one"]))
+
+    def test_archive_ignores_expected_error_in_an_earlier_step(self):
+        labels, _, _, context = watcher.actions_evidence([
+            "##[group]Run negative compiler tests", "##[endgroup]", "good.c:11: error: expected in this step",
+            "##[group]Run integration tests", "##[endgroup]", "decoder expected seven records, received one",
+            "##[error]Process completed with exit code 1.", "Post job cleanup."])
+        self.assertEqual((labels, context), ({}, ["decoder expected seven records, received one"]))
+
+    def test_matrix_groups_unfamiliar_output_by_actual_log(self):
+        jobs = [dict(id=str(i), name="job%d" % i, hints=[], conclusion="failure",
+                     url="https://github.com/x/y/actions/runs/9/job/%d" % i) for i in range(3)]
+        content = io.BytesIO()
+        output = ["expected seven records but decoded one", "device returned a short header"]
+        with zipfile.ZipFile(content, "w") as z:
+            for i, job in enumerate(jobs):
+                z.writestr(job["name"] + ".txt", output[int(i == 2)])
+        with zipfile.ZipFile(content) as z:
+            archive = watcher.archive_diagnostics(z, jobs)
+        self.use("archive_evidence", return_value=archive)
+        groups, _ = watcher.failure_groups(self.pr, jobs)
+        self.assertEqual([[j["id"] for j in group] for group in groups], [["0", "1"], ["2"]])
+
+    def test_late_job_log_is_retried_without_calling_ai_or_rerunning_ci(self):
+        pr = dict(self.pr, token=self.select())
+        watcher.api.side_effect = lambda path: (dict(head_sha="sha1", run_attempt=1, run_id=9,
+            name="build", conclusion="failure") if "/jobs/" in path else
+            dict(head_sha="sha1", run_attempt=1, workflow_id=3, status="completed"))
+        download = self.use("log_evidence", return_value=({}, "", "", None))
+        self.use("related", return_value="")
+        retry = self.use("retry")
+        for now in (100, 110, 130, 180):
+            with patch.object(watcher.time, "time", return_value=now):
+                self.assertIsNone(watcher.job_report(self.db, KEY, pr, [], {"id": 1}, [1, 1]))
+        self.assertEqual(download.call_count, 2)
+        watcher.analyze.assert_not_called()
+        watcher.analyze.side_effect = None
+        watcher.analyze.return_value = ("uncertain", "GitHub did not return the log.")
+        with patch.object(watcher.time, "time", return_value=250):
+            report = watcher.job_report(self.db, KEY, pr, [], {"id": 1}, [1, 1])
+        self.assertIn("GitHub job log unavailable", report)
+        self.assertEqual(download.call_count, 3)
+        retry.assert_not_called()
 
     def test_different_signatures_and_unverified_samples_stay_separate(self):
         jobs = [dict(id=str(i), conclusion="failure", url="https://github.com/x/y/actions/runs/8/job/" + str(i),
@@ -525,7 +614,7 @@ class WatchlistTests(unittest.TestCase):
             signals = {"dependency service unavailable": "fetch failed", "build command failed":"make: Error 2"}
             if specific:
                 signals["compiler error"] = "src/demo.c:8: error: invalid type"
-            logs.return_value = signals, "signature", "fetch failed"
+            logs.return_value = signals, "signature", "fetch failed", ["fetch failed"]
             result = watcher.job_report(self.db, KEY, self.pr, [], {"id":2}, [3, 6])
             if specific:
                 self.assertIn("retry held", result)
