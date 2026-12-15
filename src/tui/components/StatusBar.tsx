@@ -6,6 +6,8 @@ const menus: Record<string, [string,string][]> = {
   notes: [["Enter","Open"],["n","New"],["/","Search"],["r","Rename"],["d","Delete"],["E","Editor"],["u","Update log"]],
   prSessions: [["Esc","Back"],["Enter","Open session"],["↑","Up"],["↓","Down"]],
   prGroup: [["Enter","Toggle repo"],["v","Watcher"],["r","Refresh"]],
+  openComments: [["Enter","Read comment"],["o","GitHub thread"],["↑","Up"],["↓","Down"],["r","Refresh"]],
+  commentThread: [["Esc","Back"],["o","GitHub thread"],["↑","Up"],["↓","Down"],["r","Refresh"]],
   prs: [["Enter","Browser"],["o","Session"],["i","Report"],["w","Watch/unwatch"],["c","Copy review"],["l","Limit"],["v","Watcher"],["r","Refresh"]],
   sessionPrs: [["Esc","Back"],["o","Session"],["Enter","Browser"],["i","Report"],["w","Watch/unwatch"],["c","Copy review"],["v","Watcher"],["r","Refresh"]],
   top: [["Enter","Overview"],["r","Refresh"]],

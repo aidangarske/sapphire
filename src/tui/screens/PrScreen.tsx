@@ -1,6 +1,6 @@
 import { useListWindow } from "../useListWindow.ts";
 import { useBindings as useInput, MouseBox, Button, useMouseNavigation } from "../mouse.tsx";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Box, Text } from "ink";
 import { useTheme } from "../useTheme.tsx";
 import * as prsvc from "../../services/prs.ts";
@@ -11,8 +11,11 @@ import { PrRow, groupPrs, rowKey } from "../components/PrList.tsx";
 import { usePrWatcher } from "../components/PrWatcher.tsx";
 import type { PrPanel } from "../usePrPanel.ts";
 import type { ThemeTokens } from "../theme.ts";
+import { openReviewComments } from "../../platform/gh.ts";
+import { OpenComments } from "../components/OpenComments.tsx";
+import { usePoll } from "../usePoll.ts";
 
-export type PrCategory = "all" | "created" | "attention" | "review" | "assigned" | "ready";
+export type PrCategory = "all" | "created" | "attention" | "review" | "assigned" | "ready" | "comments";
 const CATS: { id: PrCategory; label: string; key: string }[] = [
   { id: "all", label: "All", key: "" },
   { id: "created", label: "Created", key: "a" },
@@ -20,6 +23,7 @@ const CATS: { id: PrCategory; label: string; key: string }[] = [
   { id: "review", label: "Review requested", key: "d" },
   { id: "assigned", label: "Assigned", key: "f" },
   { id: "ready", label: "Ready for review", key: "g" },
+  { id: "comments", label: "Open comments", key: "h" },
 ];
 
 function reviewWord(review: Pr["review"]): { label: string; tone: "ok" | "bad" | "warn" | "muted" } {
@@ -58,6 +62,8 @@ function relTime(iso: string): string {
 
 function inCat(p: Pr, cat: PrCategory): boolean {
   switch (cat) {
+    case "comments":
+      return false;
     case "created":
       return p.authored;
     case "attention":
@@ -87,6 +93,11 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
   const [revealKey, setRevealKey] = useState(initialKey);
   const target = revealKey && prs.find(p => prKey(p).toLowerCase() === revealKey.toLowerCase());
   const cat = target && !inCat(target, category) ? "all" : category;
+  const showingComments = cat === "comments";
+  const keys = useMemo(() => prs.map(prKey).sort().join("\n"), [prs]);
+  const fetchComments = useCallback(async () => ({keys, ...await openReviewComments(keys.split("\n"))}), [keys]);
+  const threads = usePoll(fetchComments, active && showingComments && !!keys, 120_000, 0, true);
+  const snapshot = threads.value?.keys === keys ? threads.value : undefined;
   const chooseCategory = (next: PrCategory) => {
     setRevealKey("");
     setSelected("");
@@ -110,7 +121,7 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
   const heading = focused?.kind === "header" ? focused : undefined;
   const current = focused?.kind === "pr" ? focused.pr : undefined;
   const focusKey = current ? prKey(current) : "";
-  const watcher = usePrWatcher(active, focusKey, width, height, prs, "prs", () => onWatcher(focusKey));
+  const watcher = usePrWatcher(active && !showingComments, focusKey, width, height, prs, "prs", () => onWatcher(focusKey));
   const openSessions = (key: string) => {
     if (panel.conversations.get(key.toLowerCase())?.length) onSessions?.(key);
     else toast(panel.conversationsLoaded ? "No linked local conversation for " + key : "Checking local conversations…");
@@ -124,12 +135,12 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
   };
   useMouseNavigation({forward: current ? () => openUrl(current.url) : undefined}, 1, active && !watcher.modal);
   useEffect(() => {
-    if (active) setHints(watcher.modal ? watcher.hints : heading ? "prGroup" : onBack ? "sessionPrs" : "prs");
-  }, [active, watcher.modal, watcher.hints, setHints, onBack, heading]);
+    if (active && !showingComments) setHints(watcher.modal ? watcher.hints : heading ? "prGroup" : onBack ? "sessionPrs" : "prs");
+  }, [active, showingComments, watcher.modal, watcher.hints, setHints, onBack, heading]);
 
   useInput(
     (input, key) => {
-      if ((key.escape || key.leftArrow) && onBack) { onBack(); return; }
+      if (!showingComments && (key.escape || key.leftArrow) && onBack) { onBack(); return; }
       if (key.upArrow || input === "k") move(-1);
       else if (key.downArrow || input === "j") move(1);
       else if (key.leftArrow) {
@@ -138,7 +149,7 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
       } else if (key.rightArrow) {
         const i = CATS.findIndex((x) => x.id === cat);
         chooseCategory(CATS[(i + 1) % CATS.length].id);
-      } else if (input && "asdfg".includes(input)) {
+      } else if (input && "asdfgh".includes(input)) {
         const hit = CATS.find((x) => x.key === input);
         if (hit) chooseCategory(hit.id);
       } else if ((key.return || input === " ") && heading) {
@@ -147,7 +158,10 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
         openUrl(current.url);
         toast("opened in browser");
       } else if (input === "o" && current) openSessions(focusKey);
-      else if (input === "r") panel.refresh();
+      else if (input === "r") {
+        panel.refresh();
+        if (showingComments) threads.refresh();
+      }
     },
     { isActive: active && !watcher.modal },
   );
@@ -163,18 +177,20 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
       <Box flexWrap="wrap" flexShrink={0}>
         {CATS.map((x) => {
           const on = x.id === cat;
-          const count = prs.filter((p) => inCat(p, x.id)).length;
+          const count = x.id === "comments" ? snapshot?.comments.length : prs.filter((p) => inCat(p, x.id)).length;
           return (
             <Button key={x.id} onClick={watcher.modal ? undefined : () => chooseCategory(x.id)} color={on ? c.bg0 : c.muted} backgroundColor={on ? c.accent : undefined} bold={on}>
               {" "}
-              {x.label} {count}{" "}
+              {x.label}{count === undefined ? "" : " " + count}{" "}
               <Text> </Text>
             </Button>
           );
         })}
         {status && <Text color={c.warn}>  {status}</Text>}
       </Box>
-      <MouseBox onScroll={watcher.modal ? undefined : (d) => {
+      {showingComments ? <OpenComments comments={snapshot?.comments ?? []} unavailable={snapshot?.unavailable ?? 0}
+        loading={threads.loading} error={threads.error} prStatus={status} active={active}
+        width={width} height={height} setHints={setHints}/> : <MouseBox onScroll={watcher.modal ? undefined : (d) => {
         scroll(d);
         if (items.length) setSelected(rowKey(items[Math.max(0, Math.min(selIdx + d, items.length - 1))]));
       }} flexDirection="column" borderStyle="round" borderColor={c.border} paddingX={1} flexGrow={1}>
@@ -201,7 +217,7 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
               onClick={!watcher.modal ? (double) => { setSelected(key); if (double) openUrl(row.pr.url); } : undefined} />;
           })
         )}
-      </MouseBox>
+      </MouseBox>}
       </>}
       {watcher.footer || (!watcher.overlay && current ? <DetailLine pr={current} me={me} c={c} /> : null)}
     </Box>

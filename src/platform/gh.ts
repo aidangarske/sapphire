@@ -12,6 +12,7 @@ import {
   searchQueries,
 } from "../core/github/query.ts";
 import { isWolfsslRepo, type Pr, type Account, type GithubActivity } from "../core/github/types.ts";
+import { loadOpenComments } from "../core/github/reviewThreads.ts";
 
 export type GhStatus = "ok" | "not-authed" | "gh-missing";
 
@@ -172,6 +173,19 @@ async function fetchCatalog(allAuthored: boolean): Promise<Pr[]> {
 
 export function panelPullRequests(): Promise<Pr[]> {
   return fetchCatalog(true);
+}
+
+const commentRequests = new Map<string, ReturnType<typeof loadOpenComments>>();
+
+export async function openReviewComments(keys: string[]) {
+  const id = keys.join("\n");
+  const pending = commentRequests.get(id);
+  if (pending) return pending;
+  const request = loadOpenComments(keys, async document =>
+    JSON.parse(await runGh(["api", "graphql", "-f", `query=${document}`], true)));
+  commentRequests.set(id, request);
+  try { return await request; }
+  finally { commentRequests.delete(id); }
 }
 
 export async function sessionPullRequests(keys: string[]): Promise<Pr[]> {

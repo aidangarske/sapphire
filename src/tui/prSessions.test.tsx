@@ -6,6 +6,8 @@ import * as prs from "../services/prs.ts";
 import * as top from "../services/top.ts";
 import * as origins from "../services/prSessions.ts";
 import * as clipboard from "../platform/clipboard.ts";
+import * as github from "../platform/gh.ts";
+import * as opener from "../platform/opener.ts";
 import type { Pr } from "../core/github/types.ts";
 
 const pr: Pr = {repo:"Org/R", headRepo:"Alice/Fork", branch:"fix/CI", number:7, url:"https://github.com/Org/R/pull/7",
@@ -17,6 +19,45 @@ const live: top.Session = {provider:"Codex", id, cwd:"/tmp/dev's project", name:
 const compare = origins.compareBranches("Open [PR](https://github.com/org/r/compare/main...Alice:Fork:fix%2FCI?expand=1)");
 const saved: origins.SavedConversation = {provider:"Claude", id:"12345678-abcd-abcd-abcd-0123456789ab", cwd:"/tmp/work",
   name:"Fix CI in fork", branches:compare, linked:[], feedback:[]};
+
+it("loads open comments on demand, opens the thread, and drops resolved feedback on refresh", async () => {
+  const comment = {id:"1", pr:"Org/R#7", title:"Fix CI", author:"@reviewer", body:"Check the return value.\nUse the checked result.",
+    url:pr.url + "#discussion_r42", location:"src/test.c:8", replies:2, createdAt:"2026-01-01"};
+  const threads = spyOn(github, "openReviewComments").mockResolvedValue({comments:[comment], unavailable:0});
+  const open = spyOn(opener, "openUrl").mockImplementation(() => {});
+  const spies = [threads, open, spyOn(prs, "cachedPrs").mockReturnValue([pr]), spyOn(prs, "fetchPrs").mockResolvedValue([pr]),
+    spyOn(top,"liveSessions").mockResolvedValue({sessions:[], sessionPrs:[], errors:[]}),
+    spyOn(origins,"savedConversations").mockResolvedValue([])];
+  const ui = render(<App ws={resolve("fixtures/demo")} suspendAndEdit={async () => {}}/>);
+  const settle = () => new Promise(resolve => setTimeout(resolve,40));
+  const send = async (input: string) => {ui.stdin.write(input); await settle();};
+  try {
+    await settle();
+    expect(threads).not.toHaveBeenCalled();
+    const lines = ui.lastFrame()!.split("\n");
+    const y = lines.findIndex(line => line.includes("Open comments"));
+    expect(y).toBeGreaterThan(-1);
+    const x = lines[y].indexOf("Open comments") + 2;
+    await send(`\x1b[<0;${x};${y+1}M\x1b[<0;${x};${y+1}m`);
+    expect(threads).toHaveBeenCalledWith(["Org/R#7"]);
+    expect(ui.lastFrame()).toContain("Org/R#7 · @reviewer · Check the return value.");
+    await send("\r");
+    expect(ui.lastFrame()).toContain("@reviewer · src/test.c:8");
+    expect(ui.lastFrame()).toContain("Use the checked result.");
+    await send("o");
+    expect(open).toHaveBeenCalledWith(comment.url);
+    await send("\x1b");
+    await send("2");
+    await send("1");
+    expect(ui.lastFrame()).toContain("Open comments 1");
+    threads.mockResolvedValue({comments:[], unavailable:0});
+    await send("r");
+    expect(ui.lastFrame()).toContain("No unresolved review comments.");
+  } finally {
+    ui.unmount();
+    for (const spy of spies) spy.mockRestore();
+  }
+});
 
 it("matches exact handoffs and distinguishes a linked session from a checkout", () => {
   expect(compare).toHaveLength(1);
