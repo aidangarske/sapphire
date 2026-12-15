@@ -12,7 +12,7 @@ import type { PrConversation } from "../services/prSessions.ts";
 import { PrSessionsScreen } from "./screens/PrSessionsScreen.tsx";
 import { TopScreen } from "./screens/TopScreen.tsx";
 import { WatcherScreen } from "./screens/WatcherScreen.tsx";
-import { PrScreen } from "./screens/PrScreen.tsx";
+import { PrScreen, type PrCategory } from "./screens/PrScreen.tsx";
 import { loadConfig, updateConfig } from "../platform/config.ts";
 import { runDailyCycle } from "../services/dailyCycle.ts";
 import { flushDailyToNote, importStagedDailyLogs } from "../services/daily.ts";
@@ -37,6 +37,7 @@ function Workspace({
   const { stdout } = useStdout();
   type Route = {view: View; topSession: string; prFocus: string; picker?: boolean; origin?: PrConversation};
   const initial: Route = {view:TABS[0].id, topSession:"", prFocus:""};
+  const [prCategory, setPrCategory] = useState<PrCategory>("all");
   const [collapsedRepos, setCollapsedRepos] = useState<Set<string>>(() => new Set());
   const collapseRepo = useCallback((repo: string, collapsed: boolean) => {
     setCollapsedRepos(previous => {
@@ -227,7 +228,8 @@ function Workspace({
               origin={route.origin} toast={toast} onSession={(id) => !id && route.origin ? travel(-1) : go({view:"top", prFocus:"", topSession:id})}
               onPr={(p) => go({topSession, prFocus:prKey(p), view:"prs"})} active={!overlay} width={cols - 2} height={contentHeight} setHints={setHints} />
           ) : (
-            <PrScreen collapsedRepos={collapsedRepos} onCollapseRepo={collapseRepo} panel={panel} onSessions={openPrSessions} onWatcher={(key) => go({...route, view:"watcher", prFocus:key})} width={cols - 2} initialKey={prFocus}
+            <PrScreen category={prCategory} onCategoryChange={setPrCategory}
+              collapsedRepos={collapsedRepos} onCollapseRepo={collapseRepo} panel={panel} onSessions={openPrSessions} onWatcher={(key) => go({...route, view:"watcher", prFocus:key})} width={cols - 2} initialKey={prFocus}
               onBack={prFocus && topSession ? () => travel(-1) : undefined} active={!overlay} height={contentHeight} setHints={setHints} toast={toast} />
           )}
         </Box>

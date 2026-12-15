@@ -69,6 +69,18 @@ it("opens a PR badge by mouse, chooses a saved session, copies resume, and retur
     expect(ui.lastFrame()).toContain("Codex · idle · PID 50");
     await send("y");
     expect(copy).toHaveBeenCalledWith(origins.resumeCommand(live)!);
+
+    await send("1");
+    await send("f"); // The linked PR is outside Assigned.
+    expect(ui.lastFrame()).not.toContain(pr.title);
+    await send("3");
+    await send("\r"); // Open the live session, then its PR.
+    await send("\r");
+    expect(ui.lastFrame()).toContain("Needs attention");
+    expect(ui.lastFrame()).toContain(pr.title);
+    await send("2");
+    await send("1");
+    expect(ui.lastFrame()).not.toContain(pr.title);
   } finally {
     ui.unmount();
     for (const s of spies) s.mockRestore();
@@ -76,8 +88,8 @@ it("opens a PR badge by mouse, chooses a saved session, copies resume, and retur
   }
 });
 
-it("toggles repo headings independently and keeps the open groups across a refresh and tab switch", async () => {
-  const other = {...pr, repo:"Org/Tools", title:"Build tools"};
+it("keeps PR filters and collapsed repos across tab switches and refreshes", async () => {
+  const other = {...pr, repo:"Org/Tools", title:"Build tools", authored:false, assigned:true};
   const list = [pr, other];
   const fetch = spyOn(prs, "fetchPrs").mockResolvedValue(list);
   const spies = [fetch, spyOn(prs, "cachedPrs").mockReturnValue(list),
@@ -86,7 +98,7 @@ it("toggles repo headings independently and keeps the open groups across a refre
   const ui = render(<App ws={resolve("fixtures/demo")} suspendAndEdit={async () => {}}/>);
   const settle = () => new Promise(resolve => setTimeout(resolve, 40));
   const send = async (input: string) => { ui.stdin.write(input); await settle(); };
-  async function clickHeading(label: string) {
+  async function click(label: string) {
     const lines = ui.lastFrame()!.split("\n");
     const row = lines.findIndex(line => line.includes(label));
     expect(row).toBeGreaterThan(-1);
@@ -99,13 +111,25 @@ it("toggles repo headings independently and keeps the open groups across a refre
     expect(ui.lastFrame()).toContain("▾ Org/Tools (1)");
     expect(ui.lastFrame()).toContain("Build tools");
     expect(ui.lastFrame()).toContain("Fix CI");
-    await clickHeading("Org/Tools (1)");
+    await click("Created 1");
+    await click("2 Watcher");
+    expect(ui.lastFrame()).toContain("Watcher station");
+    await click("1 PRs");
+    expect(ui.lastFrame()).toContain("Fix CI");
+    expect(ui.lastFrame()).not.toContain("Build tools");
+    await send("f"); // Assigned
+    await send("3");
+    await send("1");
+    expect(ui.lastFrame()).toContain("Build tools");
+    expect(ui.lastFrame()).not.toContain("Fix CI");
+    await click("All 2");
+    await click("Org/Tools (1)");
     expect(ui.lastFrame()).toContain("› ▸ Org/Tools (1)");
     expect(ui.lastFrame()).not.toContain("Build tools");
     expect(ui.lastFrame()).toContain("Fix CI");
     await send(" ");
     expect(ui.lastFrame()).toContain("Build tools");
-    await clickHeading("Org/Tools (1)");
+    await click("Org/Tools (1)");
     fetch.mockResolvedValue([...list, {...pr, number:8, title:"Another change"},
       {...pr, repo:"Org/New", title:"New repo change"}]);
     await send("r");
@@ -116,7 +140,7 @@ it("toggles repo headings independently and keeps the open groups across a refre
     await send("1");
     expect(ui.lastFrame()).toContain("▾ Org/R (2)");
     expect(ui.lastFrame()).toContain("▸ Org/Tools (1)");
-    await clickHeading("Org/R (2)");
+    await click("Org/R (2)");
     expect(ui.lastFrame()).toContain("▸ Org/R (2)");
     await send("\r");
     expect(ui.lastFrame()).toContain("Another change");

@@ -12,8 +12,8 @@ import { usePrWatcher } from "../components/PrWatcher.tsx";
 import type { PrPanel } from "../usePrPanel.ts";
 import type { ThemeTokens } from "../theme.ts";
 
-type Cat = "all" | "created" | "attention" | "review" | "assigned" | "ready";
-const CATS: { id: Cat; label: string; key: string }[] = [
+export type PrCategory = "all" | "created" | "attention" | "review" | "assigned" | "ready";
+const CATS: { id: PrCategory; label: string; key: string }[] = [
   { id: "all", label: "All", key: "" },
   { id: "created", label: "Created", key: "a" },
   { id: "attention", label: "Needs attention", key: "s" },
@@ -56,7 +56,7 @@ function relTime(iso: string): string {
   return `${Math.round(h / 24)}d ago`;
 }
 
-function inCat(p: Pr, cat: Cat): boolean {
+function inCat(p: Pr, cat: PrCategory): boolean {
   switch (cat) {
     case "created":
       return p.authored;
@@ -73,7 +73,8 @@ function inCat(p: Pr, cat: Cat): boolean {
   }
 }
 
-export function PrScreen({ active, height, width, setHints, toast, panel, initialKey = "", onBack, onWatcher, onSessions, collapsedRepos, onCollapseRepo }: {
+export function PrScreen({ active, height, width, setHints, toast, panel, initialKey = "", onBack, onWatcher, onSessions, collapsedRepos, onCollapseRepo, category, onCategoryChange }: {
+  category: PrCategory; onCategoryChange: (category: PrCategory) => void;
   collapsedRepos: ReadonlySet<string>; onCollapseRepo: (repo: string, collapsed: boolean) => void;
   active: boolean; height: number; width: number;
   setHints: (h: string) => void; toast: (t: string) => void;
@@ -82,11 +83,19 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
   const c = useTheme();
   const me = prsvc.cachedLogin();
   const { prs, prStatus: status } = panel;
-  const [cat, setCat] = useState<Cat>("all");
   const [selected, setSelected] = useState(initialKey);
+  const [revealKey, setRevealKey] = useState(initialKey);
+  const target = revealKey && prs.find(p => prKey(p).toLowerCase() === revealKey.toLowerCase());
+  const cat = target && !inCat(target, category) ? "all" : category;
+  const chooseCategory = (next: PrCategory) => {
+    setRevealKey("");
+    setSelected("");
+    onCategoryChange(next);
+  };
   const filtered = useMemo(() => prs.filter((p) => inCat(p, cat)), [prs, cat]);
   // A jump from Top or Watcher reveals the destination even on a fresh PRs tab.
   useEffect(() => {
+    setRevealKey(initialKey);
     if (initialKey) {
       onCollapseRepo(initialKey.split("#")[0], false);
       setSelected(initialKey);
@@ -125,18 +134,13 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
       else if (key.downArrow || input === "j") move(1);
       else if (key.leftArrow) {
         const i = CATS.findIndex((x) => x.id === cat);
-        setCat(CATS[(i - 1 + CATS.length) % CATS.length].id);
-        setSelected("");
+        chooseCategory(CATS[(i - 1 + CATS.length) % CATS.length].id);
       } else if (key.rightArrow) {
         const i = CATS.findIndex((x) => x.id === cat);
-        setCat(CATS[(i + 1) % CATS.length].id);
-        setSelected("");
+        chooseCategory(CATS[(i + 1) % CATS.length].id);
       } else if (input && "asdfg".includes(input)) {
         const hit = CATS.find((x) => x.key === input);
-        if (hit) {
-          setCat(hit.id);
-          setSelected("");
-        }
+        if (hit) chooseCategory(hit.id);
       } else if ((key.return || input === " ") && heading) {
         toggleRepo(heading.repo);
       } else if (key.return && current) {
@@ -161,7 +165,7 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
           const on = x.id === cat;
           const count = prs.filter((p) => inCat(p, x.id)).length;
           return (
-            <Button key={x.id} onClick={watcher.modal ? undefined : () => { setCat(x.id); setSelected(""); }} color={on ? c.bg0 : c.muted} backgroundColor={on ? c.accent : undefined} bold={on}>
+            <Button key={x.id} onClick={watcher.modal ? undefined : () => chooseCategory(x.id)} color={on ? c.bg0 : c.muted} backgroundColor={on ? c.accent : undefined} bold={on}>
               {" "}
               {x.label} {count}{" "}
               <Text> </Text>
