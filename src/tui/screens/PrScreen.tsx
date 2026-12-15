@@ -12,6 +12,7 @@ import { usePrWatcher } from "../components/PrWatcher.tsx";
 import type { PrPanel } from "../usePrPanel.ts";
 import type { ThemeTokens } from "../theme.ts";
 import { openReviewComments } from "../../platform/gh.ts";
+import type { OpenComment } from "../../core/github/reviewThreads.ts";
 import { OpenComments } from "../components/OpenComments.tsx";
 import { usePoll } from "../usePoll.ts";
 
@@ -60,10 +61,10 @@ function relTime(iso: string): string {
   return `${Math.round(h / 24)}d ago`;
 }
 
-function inCat(p: Pr, cat: PrCategory): boolean {
+function inCat(p: Pr, cat: PrCategory, commentsByPr: Map<string, OpenComment[]>): boolean {
   switch (cat) {
     case "comments":
-      return false;
+      return commentsByPr.has(prKey(p).toLowerCase());
     case "created":
       return p.authored;
     case "attention":
@@ -91,19 +92,39 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
   const { prs, prStatus: status } = panel;
   const [selected, setSelected] = useState(initialKey);
   const [revealKey, setRevealKey] = useState(initialKey);
-  const target = revealKey && prs.find(p => prKey(p).toLowerCase() === revealKey.toLowerCase());
-  const cat = target && !inCat(target, category) ? "all" : category;
-  const showingComments = cat === "comments";
+  const [commentPr, setCommentPr] = useState("");
   const keys = useMemo(() => prs.map(prKey).sort().join("\n"), [prs]);
   const fetchComments = useCallback(async () => ({keys, ...await openReviewComments(keys.split("\n"))}), [keys]);
-  const threads = usePoll(fetchComments, active && showingComments && !!keys, 120_000, 0, true);
+  const threads = usePoll(fetchComments, active && category === "comments" && !!keys, 120_000, 0, true);
   const snapshot = threads.value?.keys === keys ? threads.value : undefined;
+  const commentsByPr = useMemo(() => {
+    const groups = new Map<string, OpenComment[]>();
+    for (const thread of snapshot?.comments ?? []) {
+      const key = thread.pr.toLowerCase();
+      const group = groups.get(key);
+      if (group) group.push(thread);
+      else groups.set(key, [thread]);
+    }
+    return groups;
+  }, [snapshot]);
+  const target = revealKey && prs.find(p => prKey(p).toLowerCase() === revealKey.toLowerCase());
+  const cat = target && !inCat(target, category, commentsByPr) ? "all" : category;
+  const showingComments = cat === "comments";
+  const readingComments = showingComments && !!commentPr;
+  const commentsStatus = threads.error === "not-authed" ? "Sign in with gh auth login to load review comments." :
+    threads.error === "gh-missing" ? "Install the GitHub CLI to load review comments." :
+    threads.error ? "Could not refresh review comments · press r to retry." :
+    threads.loading ? "Loading review comments…" : snapshot?.unavailable ?
+    `Comments unavailable on ${snapshot.unavailable} PR${snapshot.unavailable === 1 ? "" : "s"} · press r to retry.` : "";
+  const listStatus = (showingComments && commentsStatus) || status;
+  const openComments = (key: string) => { setSelected(key); setCommentPr(key); };
   const chooseCategory = (next: PrCategory) => {
+    setCommentPr("");
     setRevealKey("");
     setSelected("");
     onCategoryChange(next);
   };
-  const filtered = useMemo(() => prs.filter((p) => inCat(p, cat)), [prs, cat]);
+  const filtered = useMemo(() => prs.filter((p) => inCat(p, cat, commentsByPr)), [prs, cat, commentsByPr]);
   // A jump from Top or Watcher reveals the destination even on a fresh PRs tab.
   useEffect(() => {
     setRevealKey(initialKey);
@@ -121,7 +142,7 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
   const heading = focused?.kind === "header" ? focused : undefined;
   const current = focused?.kind === "pr" ? focused.pr : undefined;
   const focusKey = current ? prKey(current) : "";
-  const watcher = usePrWatcher(active && !showingComments, focusKey, width, height, prs, "prs", () => onWatcher(focusKey));
+  const watcher = usePrWatcher(active && !readingComments, focusKey, width, height, prs, "prs", () => onWatcher(focusKey));
   const openSessions = (key: string) => {
     if (panel.conversations.get(key.toLowerCase())?.length) onSessions?.(key);
     else toast(panel.conversationsLoaded ? "No linked local conversation for " + key : "Checking local conversations…");
@@ -133,14 +154,21 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
   const move = (n: number) => {
     if (items.length) setSelected(rowKey(items[(selIdx + n + items.length) % items.length]));
   };
-  useMouseNavigation({forward: current ? () => openUrl(current.url) : undefined}, 1, active && !watcher.modal);
+  useMouseNavigation({forward: current ? () => openUrl(current.url) : undefined}, 1, active && !watcher.modal && !readingComments);
   useEffect(() => {
-    if (active && !showingComments) setHints(watcher.modal ? watcher.hints : heading ? "prGroup" : onBack ? "sessionPrs" : "prs");
-  }, [active, showingComments, watcher.modal, watcher.hints, setHints, onBack, heading]);
+    if (active && !readingComments) setHints(watcher.modal ? watcher.hints : heading ? "prGroup" :
+      showingComments ? "prComments" : onBack ? "sessionPrs" : "prs");
+  }, [active, readingComments, showingComments, watcher.modal, watcher.hints, setHints, onBack, heading]);
 
   useInput(
     (input, key) => {
-      if (!showingComments && (key.escape || key.leftArrow) && onBack) { onBack(); return; }
+      if (input === "r") {
+        panel.refresh();
+        if (showingComments) threads.refresh();
+        return;
+      }
+      if (readingComments) return;
+      if ((key.escape || key.leftArrow) && onBack) { onBack(); return; }
       if (key.upArrow || input === "k") move(-1);
       else if (key.downArrow || input === "j") move(1);
       else if (key.leftArrow) {
@@ -158,10 +186,7 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
         openUrl(current.url);
         toast("opened in browser");
       } else if (input === "o" && current) openSessions(focusKey);
-      else if (input === "r") {
-        panel.refresh();
-        if (showingComments) threads.refresh();
-      }
+      else if (input === "e" && showingComments && current) openComments(focusKey);
     },
     { isActive: active && !watcher.modal },
   );
@@ -177,7 +202,7 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
       <Box flexWrap="wrap" flexShrink={0}>
         {CATS.map((x) => {
           const on = x.id === cat;
-          const count = x.id === "comments" ? snapshot?.comments.length : prs.filter((p) => inCat(p, x.id)).length;
+          const count = x.id === "comments" ? (snapshot && commentsByPr.size) : prs.filter((p) => inCat(p, x.id, commentsByPr)).length;
           return (
             <Button key={x.id} onClick={watcher.modal ? undefined : () => chooseCategory(x.id)} color={on ? c.bg0 : c.muted} backgroundColor={on ? c.accent : undefined} bold={on}>
               {" "}
@@ -186,16 +211,16 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
             </Button>
           );
         })}
-        {status && <Text color={c.warn}>  {status}</Text>}
+        {listStatus && <Text color={c.warn}>  {listStatus}</Text>}
       </Box>
-      {showingComments ? <OpenComments comments={snapshot?.comments ?? []} unavailable={snapshot?.unavailable ?? 0}
-        loading={threads.loading} error={threads.error} prStatus={status} active={active}
+      {readingComments ? <OpenComments pr={commentPr} comments={commentsByPr.get(commentPr.toLowerCase()) ?? []}
+        status={listStatus} onBack={() => setCommentPr("")} active={active}
         width={width} height={height} setHints={setHints}/> : <MouseBox onScroll={watcher.modal ? undefined : (d) => {
         scroll(d);
         if (items.length) setSelected(rowKey(items[Math.max(0, Math.min(selIdx + d, items.length - 1))]));
       }} flexDirection="column" borderStyle="round" borderColor={c.border} paddingX={1} flexGrow={1}>
         {items.length === 0 ? (
-          <Text color={c.muted}>{status || "no PRs in this category"}</Text>
+          <Text color={c.muted}>{listStatus || (showingComments ? "No unresolved review comments." : "no PRs in this category")}</Text>
         ) : (
           shown.map((row) => {
             if (row.kind === "header") {
@@ -212,6 +237,7 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
             const first = matches[0];
             const badge = first && `[${first.evidence === "Matching checkout" ? "~" : ""}${first.session.provider} ${first.session.id.slice(0, 8)}${matches.length > 1 ? " +" + (matches.length - 1) : ""}]`;
             return <PrRow sessionBadge={badge} onSession={() => openSessions(key)} key={rowKey(row)} row={row} c={c} selected={row === focused}
+              commentCount={showingComments ? commentsByPr.get(key.toLowerCase())?.length : undefined} onComments={() => openComments(key)}
               watched={watcher.watched.has(key.toLowerCase())}
               onToggle={watcher.toggle && !watcher.modal ? () => { setSelected(key); watcher.toggle?.(key); } : undefined}
               onClick={!watcher.modal ? (double) => { setSelected(key); if (double) openUrl(row.pr.url); } : undefined} />;
@@ -219,7 +245,7 @@ export function PrScreen({ active, height, width, setHints, toast, panel, initia
         )}
       </MouseBox>}
       </>}
-      {watcher.footer || (!watcher.overlay && current ? <DetailLine pr={current} me={me} c={c} /> : null)}
+      {watcher.footer || (!readingComments && !watcher.overlay && current ? <DetailLine pr={current} me={me} c={c} /> : null)}
     </Box>
   );
 }

@@ -43,7 +43,7 @@ With a signed-in GitHub CLI, Sapphire downloads the build for your machine when 
 
 | Tab | What you can do |
 | --- | --- |
-| **1 · PRs** | Click a repo heading to expand or collapse its PRs. Choose **Open comments** (`h`) to see unresolved review threads by PR and reviewer. Click a session badge or press `o` to find its Claude or Codex conversation. Press `w` to watch or `r` to refresh. |
+| **1 · PRs** | Click a repo heading to expand or collapse its PRs. Choose **Open comments** (`h`) to see PRs with unresolved feedback grouped by repository. Click a PR’s comment count or press `e` to read its threads. Click a session badge or press `o` to find its Claude or Codex conversation. Press `w` to watch or `r` to refresh. |
 | **2 · Watcher** | See which jobs failed, the diagnosis, and what happened after a retry. Press `i` on the PRs tab for a report or `c` to copy review feedback. |
 | **3 · Top** | Open a live Codex or Claude session to see what it’s doing and which PRs belong to it. |
 | **4 · Notes** | Edit local Markdown notes and read your daily GitHub activity. |

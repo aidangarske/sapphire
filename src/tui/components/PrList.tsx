@@ -53,9 +53,10 @@ function reviewGlyph(review: Pr["review"], c: ThemeTokens): { g: string; color: 
   }
 }
 
-export function PrRow({ row, selected, c, watched = false, onClick, onToggle, sessionBadge, onSession }: {
+export function PrRow({ row, selected, c, watched = false, onClick, onToggle, sessionBadge, onSession, commentCount, onComments }: {
   row: PrListRow; selected: boolean; c: ThemeTokens; watched?: boolean;
   sessionBadge?: string; onSession?: () => void;
+  commentCount?: number; onComments?: () => void;
   onClick?: (double: boolean) => void; onToggle?: () => void;
 }) {
   if (row.kind === "header") return <Text color={c.accent} bold wrap="truncate">{row.repo} ({row.count})</Text>;
@@ -69,6 +70,8 @@ export function PrRow({ row, selected, c, watched = false, onClick, onToggle, se
     {onToggle ? <Button onClick={onToggle} color={watched ? c.accentHi : c.muted} backgroundColor={bg}>
       {watched ? "[w] " : "[ ] "}</Button> : watched && <Text color={c.accentHi} backgroundColor={bg}>[w] </Text>}
     <Text color={p.authored ? c.accent : c.muted} bold={p.authored} backgroundColor={bg}>{`#${p.number}`.padEnd(7)}</Text>
+    {commentCount !== undefined && <Button onClick={onComments} color={c.accentHi} backgroundColor={bg}>
+      {commentCount} {commentCount === 1 ? "comment" : "comments"} </Button>}
     {sessionBadge && <Button onClick={onSession} color={c.accentHi} backgroundColor={bg}>{sessionBadge} </Button>}
     <Text wrap="truncate" backgroundColor={bg}>
       <Text color={selected ? c.accentHi : c.text}>{p.title}</Text>
