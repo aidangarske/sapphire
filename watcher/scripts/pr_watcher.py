@@ -221,6 +221,24 @@ def db_open(readonly=False):
         CREATE TABLE IF NOT EXISTS retries (pr TEXT, sha TEXT, check_key TEXT, signature TEXT,
             job TEXT, PRIMARY KEY(pr,sha,job));
     """)
+    # Older workers may still be publishing into this DB after an update.
+    # Enforce merge retirement for those writes too, and apply it to saved merges.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='retire_merged_watch'").fetchone():
+        db.executescript("""
+            BEGIN IMMEDIATE;
+            CREATE TRIGGER IF NOT EXISTS retire_merged_watch AFTER UPDATE OF state ON watchlist
+            WHEN NEW.state='MERGED'
+            BEGIN
+                DELETE FROM watchlist WHERE pr=NEW.pr;
+                UPDATE retry_runs SET state='closed',updated=strftime('%s','now')
+                    WHERE pr=NEW.pr AND state IN ('requested','running');
+                INSERT INTO notices(ts,pr,message)
+                    VALUES (strftime('%s','now'),NEW.pr,'Watch finished · PR merged');
+                UPDATE settings SET value='0' WHERE key='enabled' AND NOT EXISTS (SELECT 1 FROM watchlist);
+            END;
+            UPDATE watchlist SET state='MERGED' WHERE state='MERGED';
+            COMMIT;
+        """)
     # Retry old label-only diagnoses on current watched Actions jobs once.
     if not setting(db, "actions-log-evidence-v2"):
         with db:
@@ -1514,7 +1532,7 @@ def publish_checks(db, key, pr, observed_at):
         db.execute("DELETE FROM failure_inventory WHERE pr=?", (key,))
     if pr["state"] == "OPEN" and changed:
         notice(db, key, "CI %s on %s" % (pr["ci"].lower(), pr["sha"][:8]))
-    if pr["state"] != "OPEN" and (row["open"] or row["checked"] is None):
+    if pr["state"] == "CLOSED" and (row["open"] or row["checked"] is None):
         notice(db, key, "PR " + pr["state"].lower())
     db.execute("INSERT INTO prs VALUES (?,?,?,'',?) ON CONFLICT(pr) DO UPDATE SET "
                "sha=excluded.sha,ci=excluded.ci,open=excluded.open", (key, pr["sha"], pr["ci"], pr["state"] == "OPEN"))
@@ -1559,8 +1577,7 @@ def sample_batch(db, selected, include_closed=False):
                     put(db, "fast_interval", interval)
             for i, key, token in eligible:
                 remote = (data.get("r%d" % i) or {}).get("pullRequest")
-                # The full poll finalizes outstanding retries before marking a PR closed.
-                if not remote or (remote["state"] != "OPEN" and not include_closed):
+                if not remote or (remote["state"] not in ("OPEN", "MERGED") and not include_closed):
                     continue
                 snapshot = dict(check_snapshot(remote, started), token=token, repo=parse_pr(key)[0])
                 observed.append((key, snapshot))
@@ -1570,6 +1587,20 @@ def sample_batch(db, selected, include_closed=False):
         except BaseException:
             db.rollback()
             raise
+    for key, pr in observed:
+        if pr["state"] == "OPEN":
+            continue
+        # Record any known retry result before the merge retires the watch.
+        # A retry provider outage cannot undo an observed merge.
+        try:
+            follow_retries(db, key, pr)
+        except (KeyError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            if pr["state"] != "MERGED":
+                raise
+        with lock("watcher-control.lock"), db:
+            db.execute("BEGIN IMMEDIATE")
+            if active(db, key, pr["token"]):
+                publish_checks(db, key, pr, started)
     return wake, observed
 
 
@@ -1620,22 +1651,12 @@ def refresh_watchlist(db):
                 wake, observed = sample_batch(db, selected[i:i+20], include_closed=True)
                 sample_failures(db, observed, wake)
                 for key, pr in observed:
-                    if not active(db, key, pr["token"]):
-                        continue
-                    follow_retries(db, key, pr)
-                    if pr["state"] != "OPEN":
-                        with lock("watcher-control.lock"):
-                            if not active(db, key, pr["token"]):
-                                continue
-                            db.execute("BEGIN IMMEDIATE")
-                            try:
-                                publish_checks(db, key, pr, pr["observed_at"])
-                                db.commit()
-                            except BaseException:
-                                db.rollback()
-                                raise
+                    if pr["state"] == "OPEN":
+                        if not active(db, key, pr["token"]):
+                            continue
+                        follow_retries(db, key, pr)
                     count += 1
-            if setting(db, "enabled") != "1":
+            if setting(db, "enabled") != "1" and db.execute("SELECT 1 FROM watchlist LIMIT 1").fetchone():
                 return setting(db, "error") or "Watcher paused during refresh."
             return "Refreshed %d of %d watched PRs at %s." % (count, len(selected), time.strftime("%X"))
     except BlockingIOError:
@@ -1986,7 +2007,7 @@ def app_status(db):
         prs = [dict(r) for r in db.execute(
             "SELECT w.pr,w.title,w.state,w.checked,w.error,CASE WHEN w.state='QUEUED' THEN '' ELSE COALESCE(p.sha,'') END AS sha,"
             "CASE WHEN w.state='QUEUED' THEN 'QUEUED' ELSE COALESCE(p.ci,'UNKNOWN') END AS ci FROM watchlist w "
-            "LEFT JOIN prs p ON p.pr=w.pr ORDER BY w.pr")]
+            "LEFT JOIN prs p ON p.pr=w.pr WHERE w.state!='MERGED' ORDER BY w.pr")]
         has_checks = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='head_checks'").fetchone()
         has_jobs = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='failure_inventory'").fetchone()
         for pr in prs:

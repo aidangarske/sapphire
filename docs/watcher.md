@@ -2,7 +2,7 @@
 
 Install Python 3.9 or newer, GitHub CLI, and either Codex CLI or Claude Code. Sign in to GitHub with `gh auth login`, then sign in to the AI CLI you plan to use. The watcher runs as your user.
 
-Pick a PR in **PRs** and press `w`. Click **Codex** or **Claude** in **Watcher** (or press `b`) to choose the backend for future diagnoses. Both get the same grouped evidence and return a short structured report. Sapphire handles polling and retry decisions. It starts a background worker when you select a PR, and stops when all selected PRs pass or you pause monitoring. After a reboot, open Sapphire to resume your saved watchlist.
+Pick a PR in **PRs** and press `w`. Click **Codex** or **Claude** in **Watcher** (or press `b`) to choose the backend for future diagnoses. Both get the same grouped evidence and return a short structured report. Sapphire handles polling and retry decisions. A passing PR stays watched for new commits. Sapphire removes a PR from the watchlist when GitHub reports it merged. Monitoring stops when the list is empty or you pause it. After a reboot, open Sapphire to resume your saved watchlist.
 
 From an SSH terminal you can do the same things:
 

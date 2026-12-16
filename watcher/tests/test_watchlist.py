@@ -709,9 +709,56 @@ class WatchlistTests(unittest.TestCase):
         gh.assert_called_once()
         self.assertIn("number:8", gh.call_args.args[0][-1])
         snapshot = self.status()
-        self.assertEqual(snapshot["prs"][0]["state"], "MERGED")
+        self.assertEqual([(p["pr"], p["state"]) for p in snapshot["prs"]], [("wolfssl/demo#8", "OPEN")])
+        self.assertTrue(snapshot["enabled"])
         self.assertEqual(snapshot["retry_totals"], {"passed":1})
         self.check.assert_not_called()
+
+    def test_merge_on_fast_sample_finishes_last_watch_even_if_retry_service_fails(self):
+        token = self.select()
+        self.db.execute("INSERT INTO retry_runs VALUES (?,?,?,?,?,?,?,?)",
+                        (KEY, "sha1", "7", 11, 1, "build", "running", 10))
+        remote = {"state":"MERGED", "title":"Repair CI", "headRefOid":"sha1", "commits":{"nodes":[]}}
+        gh = self.use("run", return_value=watcher.json.dumps({"data":{"viewer":{"login":"alice"},
+                                                                "r0":{"pullRequest":remote}}}))
+        watcher.api.side_effect = RuntimeError("retry provider unavailable")
+        watcher.sample(self.db)
+        self.assertFalse(watcher.active(self.db, KEY, token))
+        self.assertEqual(self.status()["prs"], [])
+        self.assertEqual(watcher.setting(self.db, "enabled"), "0")
+        self.assertEqual(self.status()["retry_totals"], {"closed":1})
+        self.assertEqual([e["message"] for e in self.status()["activity"]], ["Watch finished · PR merged"])
+        watcher.sample(self.db)
+        watcher.tick(self.db)
+        gh.assert_called_once()
+        self.fetch.assert_not_called()
+        self.check.assert_not_called()
+
+    def test_full_poll_and_refresh_retire_last_merged_watch(self):
+        self.pr["state"] = "MERGED"
+        self.select()
+        watcher.tick(self.db)
+        self.assertEqual(self.status()["prs"], [])
+        self.check.assert_not_called()
+        self.select()
+        remote = {"state":"MERGED", "title":"Repair CI", "headRefOid":"sha1", "commits":{"nodes":[]}}
+        self.use("run", return_value=watcher.json.dumps({"data":{"viewer":{"login":"alice"},
+                                                                 "r0":{"pullRequest":remote}}}))
+        self.assertIn("Refreshed 1 of 1", watcher.refresh_watchlist(self.db))
+        self.assertEqual(self.status()["prs"], [])
+
+    def test_upgrade_retires_previously_saved_merge_once_and_preserves_other_selections(self):
+        self.select()
+        self.configure("watch", "wolfssl/demo#8")
+        self.db.execute("DROP TRIGGER retire_merged_watch")
+        self.db.execute("UPDATE watchlist SET state='MERGED' WHERE pr=?", (KEY,))
+        self.assertEqual([p["pr"] for p in self.status()["prs"]], ["wolfssl/demo#8"])
+        watcher.db_open().close()
+        watcher.db_open().close()
+        self.assertEqual([r[0] for r in self.db.execute("SELECT pr FROM watchlist")], ["wolfssl/demo#8"])
+        self.assertEqual(watcher.setting(self.db, "enabled"), "1")
+        self.assertEqual([e["message"] for e in self.status()["activity"] if e["pr"] == KEY],
+                         ["Watch finished · PR merged"])
 
     def test_manual_refresh_respects_pause_empty_list_and_inflight_request(self):
         gh = self.use("run", side_effect=AssertionError("unexpected GitHub request"))
